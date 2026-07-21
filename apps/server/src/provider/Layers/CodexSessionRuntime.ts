@@ -601,7 +601,7 @@ function readRouteFields(notification: CodexServerNotification): {
 }
 
 interface CollabChildAgent {
-  readonly agentPath: string;
+  readonly agentPath: string | undefined;
   readonly interrupted: boolean;
 }
 
@@ -610,23 +610,26 @@ interface CollabChildAgent {
  * the parent stream (the probe shows no child `thread/started`, and v2
  * `collabAgentToolCall` items carry empty receiver lists). Track them so their
  * notifications can be folded into agent telemetry instead of leaking into the
- * parent timeline as unattributed items.
+ * parent timeline as unattributed items. Returns the interruption transition
+ * when this notification carries one, so the caller can emit a terminal event.
  */
 function rememberSubAgentActivity(
   childAgents: Map<string, CollabChildAgent>,
   notification: CodexServerNotification,
-): void {
+): { readonly agentThreadId: string; readonly agentPath: string } | undefined {
   if (notification.method !== "item/started" && notification.method !== "item/completed") {
-    return;
+    return undefined;
   }
   const item = notification.params.item;
   if (item.type !== "subAgentActivity") {
-    return;
+    return undefined;
   }
-  childAgents.set(item.agentThreadId, {
-    agentPath: item.agentPath,
-    interrupted: item.kind === "interrupted",
-  });
+  const interrupted = item.kind === "interrupted";
+  const previous = childAgents.get(item.agentThreadId);
+  childAgents.set(item.agentThreadId, { agentPath: item.agentPath, interrupted });
+  return interrupted && !previous?.interrupted
+    ? { agentThreadId: item.agentThreadId, agentPath: item.agentPath }
+    : undefined;
 }
 
 /** Synthetic method carrying an intercepted child-thread notification. */
@@ -884,17 +887,49 @@ export const makeCodexSessionRuntime = (
           : undefined;
 
         rememberCollabReceiverTurns(collabReceiverTurns, notification, route.turnId);
-        rememberSubAgentActivity(collabChildAgents, notification);
+        const interruption = rememberSubAgentActivity(collabChildAgents, notification);
         yield* Ref.set(collabChildAgentsRef, collabChildAgents);
+        if (interruption) {
+          // Surface the interruption as its own child event so the agent
+          // tracker can terminalize the child (the child thread itself goes
+          // silent when interrupted).
+          yield* emitEvent({
+            kind: "notification",
+            threadId: options.threadId,
+            method: COLLAB_AGENT_ACTIVITY_METHOD,
+            payload: {
+              agentThreadId: interruption.agentThreadId,
+              agentPath: interruption.agentPath,
+              method: "subAgent/interrupted",
+            },
+          });
+        }
 
         // v2 collab child threads: their notifications arrive on this
         // connection keyed by the child threadId. Divert the whole stream into
         // a synthetic collab/agentActivity event for the agent tracker and keep
-        // it out of the parent timeline.
-        const childAgent = notificationThreadId
+        // it out of the parent timeline. A child's first event can arrive
+        // BEFORE the parent's subAgentActivity registers it (probe: child
+        // thread/status/changed lands first), so any thread that is neither
+        // the session's own provider thread nor a v1 collab receiver is
+        // treated as an unregistered child.
+        const providerThreadId = currentProviderThreadId(yield* Ref.get(sessionRef));
+        const knownChild = notificationThreadId
           ? collabChildAgents.get(notificationThreadId)
           : undefined;
-        if (childAgent && notificationThreadId) {
+        const isForeignThread =
+          notificationThreadId !== undefined &&
+          providerThreadId !== undefined &&
+          notificationThreadId !== providerThreadId &&
+          !collabReceiverTurns.has(notificationThreadId);
+        if (notificationThreadId && (knownChild || isForeignThread)) {
+          if (!knownChild) {
+            yield* Ref.update(collabChildAgentsRef, (current) => {
+              const next = new Map(current);
+              next.set(notificationThreadId, { agentPath: undefined, interrupted: false });
+              return next;
+            });
+          }
           yield* Ref.set(collabReceiverTurnsRef, collabReceiverTurns);
           yield* emitEvent({
             kind: "notification",
@@ -902,7 +937,7 @@ export const makeCodexSessionRuntime = (
             method: COLLAB_AGENT_ACTIVITY_METHOD,
             payload: {
               agentThreadId: notificationThreadId,
-              agentPath: childAgent.agentPath,
+              ...(knownChild?.agentPath ? { agentPath: knownChild.agentPath } : {}),
               method: notification.method,
               params: payload,
             },
