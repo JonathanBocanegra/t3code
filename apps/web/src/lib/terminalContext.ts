@@ -1,6 +1,7 @@
 import { type ThreadId } from "@t3tools/contracts";
 
 import { extractTrailingElementContexts, type ParsedElementContextEntry } from "./elementContext";
+import { extractTrailingCanvasContexts, type ParsedCanvasContextEntry } from "./canvasContext";
 
 export interface TerminalContextSelection {
   terminalId: string;
@@ -35,6 +36,12 @@ export interface DisplayedUserMessageState {
    * leak into the user's bubble.
    */
   elementContexts: ParsedElementContextEntry[];
+  /**
+   * Canvas-context entries extracted from the trailing `<canvas_context>`
+   * block, stripped from `visibleText` for the same reason as the element
+   * block above.
+   */
+  canvasContexts: ParsedCanvasContextEntry[];
 }
 
 export interface ParsedTerminalContextEntry {
@@ -247,9 +254,10 @@ export function extractTrailingTerminalContexts(prompt: string): ExtractedTermin
 
 export function deriveDisplayedUserMessageState(prompt: string): DisplayedUserMessageState {
   // Order matters: send-time appends `<terminal_context>` first, then
-  // `<element_context>` last. Strip element first so the (now-trailing)
-  // terminal block can be matched by `extractTrailingTerminalContexts`.
-  const extractedElement = extractTrailingElementContexts(prompt);
+  // `<element_context>`, then `<canvas_context>` last. Strip in reverse so each
+  // block is the trailing one when its own extractor runs.
+  const extractedCanvas = extractTrailingCanvasContexts(prompt);
+  const extractedElement = extractTrailingElementContexts(extractedCanvas.promptText);
   const extractedTerminal = extractTrailingTerminalContexts(extractedElement.promptText);
   return {
     visibleText: extractedTerminal.promptText,
@@ -258,6 +266,7 @@ export function deriveDisplayedUserMessageState(prompt: string): DisplayedUserMe
     previewTitle: extractedTerminal.previewTitle,
     contexts: extractedTerminal.contexts,
     elementContexts: extractedElement.contexts,
+    canvasContexts: extractedCanvas.contexts,
   };
 }
 

@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# t3x — launcher for this custom T3 Code build (Excalidraw canvas fork).
+#
+# Sibling of the `t3code` launcher, which runs ~/Tools/t3code as a split
+# vite-dev + backend pair on loopback. This one is deliberately different:
+#
+#   * single origin — the backend serves apps/web/dist itself, the way the
+#     published server does, so there is no second port to reach and no
+#     mixed-origin websocket to get wrong from a remote browser.
+#   * binds the tailnet address by default, because the point of this build is
+#     to be opened from a browser on another machine. T3X_BIND_HOST=127.0.0.1
+#     for a local-only run.
+#   * real auth. A tailnet-reachable host resolves to the "remote-reachable"
+#     policy, which requires a one-time pairing token; `serve` prints it. Do NOT
+#     add T3CODE_UNSAFE_NO_AUTH here — it is a no-op in this tree (nothing reads
+#     it) and copying it over from the loopback launcher only creates the
+#     illusion of a setting.
+#   * its own --base-dir. Sharing ~/.t3 with the running nightly server would
+#     put two processes on one SQLite state dir.
+#
+# Install once:
+#   ln -sf "$(git rev-parse --show-toplevel)/scripts/t3x" ~/.local/bin/t3x
+#
+# Usage:
+#   t3x [project-dir]        # default: current directory
+#   T3X_RESTART=1 t3x        # kill an existing instance first
+#   T3X_DEV=1 t3x            # vite dev server instead of the built client
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+DEFAULT_REPO="$(dirname "$(dirname "$SCRIPT_PATH")")"
+
+REPO="${T3X_REPO:-$DEFAULT_REPO}"
+LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/t3x"
+PORT="${T3X_PORT:-13774}"
+BASE_DIR="${T3X_BASE_DIR:-$HOME/.t3x}"
+TARGET="${1:-.}"
+
+export PATH="$HOME/.bun/bin:$PATH"
+
+if [ -f "$HOME/.nvm/nvm.sh" ]; then
+  # Keep this WSL-native launcher off the Windows Node shim.
+  # shellcheck source=/dev/null
+  SCRIPT_ARGS=("$@")
+  set --
+  set +e
+  . "$HOME/.nvm/nvm.sh"
+  set -e
+  set -- "${SCRIPT_ARGS[@]}"
+  nvm use 24.13.1 >/dev/null 2>&1 || true
+fi
+
+mkdir -p "$LOG_DIR" "$BASE_DIR"
+
+resolve_bind_host() {
+  if [ -n "${T3X_BIND_HOST:-}" ]; then
+    printf '%s\n' "$T3X_BIND_HOST"
+    return 0
+  fi
+  local ts
+  if ts="$(tailscale ip -4 2>/dev/null | head -1)" && [ -n "$ts" ]; then
+    printf '%s\n' "$ts"
+    return 0
+  fi
+  printf '127.0.0.1\n'
+}
+
+BIND_HOST="$(resolve_bind_host)"
+
+if ! TARGET_DIR="$(realpath "$TARGET" 2>/dev/null)"; then
+  echo "t3x: path not found: $TARGET" >&2
+  exit 1
+fi
+if [ ! -d "$TARGET_DIR" ]; then
+  echo "t3x: not a directory: $TARGET_DIR" >&2
+  exit 1
+fi
+
+is_port_open() {
+  (echo >"/dev/tcp/${BIND_HOST}/$1") >/dev/null 2>&1
+}
+
+wait_for_port() {
+  local port="$1" attempts="${2:-120}" i
+  for i in $(seq 1 "$attempts"); do
+    is_port_open "$port" && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+SERVER_LOG="$LOG_DIR/server.log"
+BASE_URL="http://${BIND_HOST}:${PORT}"
+
+if [ "${T3X_RESTART:-0}" = "1" ]; then
+  fuser -k "${PORT}/tcp" >/dev/null 2>&1 || true
+  sleep 1
+fi
+
+if is_port_open "$PORT"; then
+  echo "t3x: already running at $BASE_URL"
+  echo "     T3X_RESTART=1 t3x   to restart it"
+  echo "     Logs: $SERVER_LOG"
+  exit 0
+fi
+
+# The backend serves apps/web/dist when no --dev-url is passed
+# (apps/server/src/cli/config.ts resolves staticDir in exactly that case), so the
+# client build has to exist before we start.
+if [ "${T3X_DEV:-0}" != "1" ] && [ ! -f "$REPO/apps/web/dist/index.html" ]; then
+  echo "t3x: building the web client (first run only)…"
+  (cd "$REPO/apps/web" && pnpm build)
+fi
+
+: >"$SERVER_LOG"
+cd "$TARGET_DIR"
+exec bun "$REPO/apps/server/src/bin.ts" serve \
+  --host "$BIND_HOST" \
+  --port "$PORT" \
+  --base-dir "$BASE_DIR" \
+  --auto-bootstrap-project-from-cwd

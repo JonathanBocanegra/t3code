@@ -102,6 +102,66 @@ describe("rightPanelStore", () => {
     });
   });
 
+  it("keeps saved canvas surfaces through migration", () => {
+    expect(
+      migratePersistedRightPanelState({
+        byThreadKey: {
+          "env-1:thread-A": {
+            isOpen: true,
+            activeSurfaceId: "canvas:.t3/canvas/thread-A.excalidraw",
+            surfaces: [
+              {
+                id: "canvas:.t3/canvas/thread-A.excalidraw",
+                kind: "canvas",
+                resourceId: ".t3/canvas/thread-A.excalidraw",
+              },
+            ],
+          },
+        },
+      }),
+    ).toEqual({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "canvas:.t3/canvas/thread-A.excalidraw",
+          surfaces: [
+            {
+              id: "canvas:.t3/canvas/thread-A.excalidraw",
+              kind: "canvas",
+              resourceId: ".t3/canvas/thread-A.excalidraw",
+            },
+          ],
+        },
+      },
+    });
+  });
+
+  it("drops malformed canvas surfaces during migration", () => {
+    expect(
+      migratePersistedRightPanelState({
+        byThreadKey: {
+          "env-1:thread-A": {
+            isOpen: true,
+            activeSurfaceId: "canvas:stale",
+            surfaces: [
+              { id: "canvas:stale", kind: "canvas" },
+              { id: "canvas:mismatch", kind: "canvas", resourceId: "other.excalidraw" },
+              { id: "plan", kind: "plan" },
+            ],
+          },
+        },
+      }),
+    ).toEqual({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: null,
+          surfaces: [{ id: "plan", kind: "plan" }],
+        },
+      },
+    });
+  });
+
   it("open sets the active panel for a thread", () => {
     useRightPanelStore.getState().open(refA, "preview");
     expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe("preview");
@@ -314,6 +374,42 @@ describe("rightPanelStore", () => {
       },
     ]);
     expect(state.activeSurfaceId).toBe("terminal:term-2");
+  });
+
+  it("tracks one surface per canvas scene", () => {
+    useRightPanelStore.getState().openCanvas(refA, ".t3/canvas/thread-A.excalidraw");
+    useRightPanelStore.getState().openCanvas(refA, "docs/diagram.excalidraw");
+    useRightPanelStore.getState().openCanvas(refA, ".t3/canvas/thread-A.excalidraw");
+
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "canvas:.t3/canvas/thread-A.excalidraw",
+      surfaces: [
+        {
+          id: "canvas:.t3/canvas/thread-A.excalidraw",
+          kind: "canvas",
+          resourceId: ".t3/canvas/thread-A.excalidraw",
+        },
+        {
+          id: "canvas:docs/diagram.excalidraw",
+          kind: "canvas",
+          resourceId: "docs/diagram.excalidraw",
+        },
+      ],
+    });
+  });
+
+  it("removes canvas surfaces when their workspace no longer exists", () => {
+    useRightPanelStore.getState().openCanvas(refA, ".t3/canvas/thread-A.excalidraw");
+    useRightPanelStore.getState().open(refA, "plan");
+
+    useRightPanelStore.getState().reconcileFileSurfaces(refA, false);
+
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "plan",
+      surfaces: [{ id: "plan", kind: "plan" }],
+    });
   });
 
   it("tracks split panes and the active pane within a terminal surface", () => {

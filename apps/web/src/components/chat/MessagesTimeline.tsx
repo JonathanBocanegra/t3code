@@ -51,6 +51,7 @@ import {
   MousePointerClickIcon,
   PaintbrushIcon,
   MinusIcon,
+  SquareDashedMousePointer,
   SquarePenIcon,
   TerminalIcon,
   Undo2Icon,
@@ -91,6 +92,7 @@ import {
   extractTrailingElementContexts,
   type ParsedElementContextEntry,
 } from "~/lib/elementContext";
+import { extractTrailingCanvasContexts, type ParsedCanvasContextEntry } from "~/lib/canvasContext";
 import {
   extractTrailingPreviewAnnotation,
   type ParsedPreviewAnnotation,
@@ -879,11 +881,16 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     previewAnnotations.unshift(extracted.annotation);
     visibleText = extracted.promptText;
   }
-  const elementContextState = extractTrailingElementContexts(visibleText);
+  // A preview annotation trails every context block, so the blocks it hid from
+  // `deriveDisplayedUserMessageState` are only reachable now — canvas first,
+  // since send-time appends it after the element block.
+  const canvasContextState = extractTrailingCanvasContexts(visibleText);
+  const elementContextState = extractTrailingElementContexts(canvasContextState.promptText);
   const elementContexts = [
     ...displayedUserMessage.elementContexts,
     ...elementContextState.contexts,
   ];
+  const canvasContexts = [...displayedUserMessage.canvasContexts, ...canvasContextState.contexts];
   const previewImages = userImages.filter((image) => image.name.startsWith("preview-annotation-"));
   const regularImages = userImages.filter((image) => !image.name.startsWith("preview-annotation-"));
   const canRevertAgentWork = typeof row.revertTurnCount === "number";
@@ -935,6 +942,16 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           <div className="mb-2 flex flex-wrap gap-1.5">
             {elementContexts.map((context) => (
               <UserMessageElementContextChip
+                key={`${context.header}:${context.body}`}
+                context={context}
+              />
+            ))}
+          </div>
+        ) : null}
+        {canvasContexts.length > 0 ? (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {canvasContexts.map((context) => (
+              <UserMessageCanvasContextChip
                 key={`${context.header}:${context.body}`}
                 context={context}
               />
@@ -1332,6 +1349,34 @@ const UserMessageElementContextChip = memo(function UserMessageElementContextChi
         render={
           <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-background/70 px-1.5 py-0.5 text-xs text-foreground/85">
             <MousePointerClickIcon className="size-3 shrink-0" />
+            <span className="truncate">{props.context.header}</span>
+          </span>
+        }
+      />
+      <TooltipPopup side="top" className="max-w-96 whitespace-pre-wrap leading-tight">
+        {tooltipText}
+      </TooltipPopup>
+    </Tooltip>
+  );
+});
+
+/**
+ * Canvas sibling of `UserMessageElementContextChip`. Same anatomy, different
+ * icon — matching the composer chip so a grab looks the same before and after
+ * it is sent.
+ */
+const UserMessageCanvasContextChip = memo(function UserMessageCanvasContextChip(props: {
+  context: ParsedCanvasContextEntry;
+}) {
+  const tooltipText = props.context.body
+    ? `${props.context.header}\n${props.context.body}`
+    : props.context.header;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-background/70 px-1.5 py-0.5 text-xs text-foreground/85">
+            <SquareDashedMousePointer className="size-3 shrink-0" />
             <span className="truncate">{props.context.header}</span>
           </span>
         }
