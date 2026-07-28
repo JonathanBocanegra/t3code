@@ -526,7 +526,7 @@ function mapCollabAgentActivity(
   const agentThreadId = wrapper.agentThreadId;
   const agentPath = typeof wrapper.agentPath === "string" ? wrapper.agentPath : undefined;
   // "/root/marlow" → "marlow"
-  const nickname = agentPath?.split("/").filter(Boolean).at(-1);
+  const nickname = agentPath?.split("/").findLast((segment) => segment.length > 0);
   const inner: ProviderEvent = {
     ...event,
     method: wrapper.method,

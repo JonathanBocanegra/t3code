@@ -4,12 +4,12 @@ import {
   deriveAgentPanelState,
   formatAgentTokenCount,
 } from "@t3tools/client-runtime/state/thread-agents";
-import { BotIcon, ChevronRightIcon } from "lucide-react";
+import { ChevronRightIcon, WorkflowIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
 
 /**
  * Collapsed one-line agent roster shown near the composer while agents are
- * live. Clicking opens the Agents panel — this strip is awareness only.
+ * live. Clicking opens the Workflows panel — this strip is awareness only.
  */
 const AgentsLiveStrip = memo(function AgentsLiveStrip({
   agents,
@@ -38,12 +38,12 @@ const AgentsLiveStrip = memo(function AgentsLiveStrip({
         "flex w-full items-center gap-2 rounded-xl border border-border/60 px-3 py-1.5",
         "bg-card/60 text-left text-xs transition-colors hover:border-border hover:bg-card",
       )}
-      aria-label={`${liveCount} agents active — open agents panel`}
+      aria-label={`${liveCount} workers active — open workflows panel`}
     >
       <span className="size-1.75 shrink-0 rounded-full bg-sky-500 animate-status-pulse" />
-      <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
+      <WorkflowIcon className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="font-semibold">
-        {liveCount} agent{liveCount === 1 ? "" : "s"}
+        {liveCount} worker{liveCount === 1 ? "" : "s"}
       </span>
       {state.waitingCount > 0 ? (
         <span className="text-warning-foreground">{state.waitingCount} waiting</span>

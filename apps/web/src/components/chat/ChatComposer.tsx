@@ -181,6 +181,7 @@ import {
   LockOpenIcon,
   PenLineIcon,
   SparklesIcon,
+  WorkflowIcon,
   XIcon,
 } from "lucide-react";
 import { proposedPlanTitle } from "../../proposedPlan";
@@ -297,6 +298,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
   const planSidebarTooltip = props.planSidebarOpen
     ? `Hide ${props.planSidebarLabel.toLowerCase()} sidebar`
     : `Show ${props.planSidebarLabel.toLowerCase()} sidebar`;
+  const SidebarIcon = props.planSidebarLabel === "Workflows" ? WorkflowIcon : ListTodoIcon;
 
   const interactionModeToggle = props.showInteractionModeToggle ? (
     <>
@@ -393,7 +395,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
               }
             >
               <ComposerControlIcon
-                icon={ListTodoIcon}
+                icon={SidebarIcon}
                 className={props.planSidebarOpen ? "text-current opacity-100" : undefined}
               />
               <span className="sr-only sm:not-sr-only">{props.planSidebarLabel}</span>
@@ -1150,7 +1152,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isComposerCollapsedMobile && !isComposerApprovalState && pendingUserInputs.length === 0;
 
   const composerFooterHasWideActions = showPlanFollowUpPrompt || activePendingProgress !== null;
-  const showPlanSidebarToggle = Boolean(activePlan || sidebarProposedPlan || planSidebarOpen);
+  const showPlanSidebarToggle =
+    activeThreadId !== undefined &&
+    (planSidebarLabel === "Workflows" ||
+      Boolean(activePlan || sidebarProposedPlan || planSidebarOpen));
   const composerFooterActionLayoutKey = useMemo(() => {
     if (activePendingProgress) {
       return `pending:${activePendingProgress.questionIndex}:${activePendingProgress.isLastQuestion}:${activePendingIsResponding}`;

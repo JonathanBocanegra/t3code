@@ -271,6 +271,7 @@ import {
   deriveLockedProvider,
   readFileAsDataUrl,
   reconcileMountedTerminalThreadIds,
+  resolveComposerSidebar,
   resolveThreadMetadataUpdateForNextTurn,
   resolveSendEnvMode,
   revokeBlobPreviewUrl,
@@ -2039,7 +2040,14 @@ function ChatViewContent(props: ChatViewProps) {
     () => deriveActivePlanState(threadActivities, activeLatestTurn?.turnId ?? undefined),
     [activeLatestTurn?.turnId, threadActivities],
   );
-  const planSidebarLabel = sidebarProposedPlan || interactionMode === "plan" ? "Plan" : "Tasks";
+  // Plan mode keeps its dedicated plan surface. In normal chat mode the old
+  // Tasks control becomes the workflow observer.
+  const composerSidebar = resolveComposerSidebar({
+    interactionMode,
+    hasProposedPlan: sidebarProposedPlan !== null,
+    activeRightPanelKind,
+  });
+  const planSidebarLabel = composerSidebar.label;
   const showPlanFollowUpPrompt =
     pendingUserInputs.length === 0 &&
     interactionMode === "plan" &&
@@ -3020,13 +3028,17 @@ function ChatViewContent(props: ChatViewProps) {
   }, [activePlan?.turnId, sidebarProposedPlan?.turnId]);
   const togglePlanSidebar = useCallback(() => {
     if (!activeThreadRef) return;
-    if (planSidebarOpen) {
-      dismissPlanSidebarForCurrentTurn();
-    } else {
-      planSidebarDismissedForTurnRef.current = null;
+    if (composerSidebar.kind === "plan") {
+      if (planSidebarOpen) {
+        dismissPlanSidebarForCurrentTurn();
+      } else {
+        planSidebarDismissedForTurnRef.current = null;
+      }
+      useRightPanelStore.getState().toggle(activeThreadRef, "plan");
+      return;
     }
-    useRightPanelStore.getState().toggle(activeThreadRef, "plan");
-  }, [activeThreadRef, dismissPlanSidebarForCurrentTurn, planSidebarOpen]);
+    useRightPanelStore.getState().toggle(activeThreadRef, "agents");
+  }, [activeThreadRef, composerSidebar.kind, dismissPlanSidebarForCurrentTurn, planSidebarOpen]);
   const closePlanSidebar = useCallback(() => {
     if (!activeThreadRef) return;
     setMaximizedRightPanelThreadKey(null);
@@ -5890,7 +5902,7 @@ function ChatViewContent(props: ChatViewProps) {
                             activePlan={activePlan as { turnId?: TurnId } | null}
                             sidebarProposedPlan={sidebarProposedPlan as { turnId?: TurnId } | null}
                             planSidebarLabel={planSidebarLabel}
-                            planSidebarOpen={planSidebarOpen}
+                            planSidebarOpen={composerSidebar.isOpen}
                             runtimeMode={runtimeMode}
                             interactionMode={interactionMode}
                             lockedProvider={lockedProvider}

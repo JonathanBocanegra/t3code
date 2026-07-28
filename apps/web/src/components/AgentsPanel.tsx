@@ -7,7 +7,13 @@ import {
   type AgentPanelGroup,
   type AgentPanelPhase,
 } from "@t3tools/client-runtime/state/thread-agents";
-import { BotIcon, BracesIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import {
+  BracesIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  WorkflowIcon,
+} from "lucide-react";
 import { cn } from "~/lib/utils";
 import { Badge } from "./ui/badge";
 import { ScrollArea } from "./ui/scroll-area";
@@ -305,10 +311,10 @@ const AgentsPanel = memo(function AgentsPanel({ agents, onOpenScript, mode }: Ag
   if (agents.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-        <BotIcon className="size-8 text-muted-foreground/40" />
-        <p className="text-sm font-medium">No agents yet</p>
+        <WorkflowIcon className="size-8 text-muted-foreground/40" />
+        <p className="text-sm font-medium">No workflows yet</p>
         <p className="text-xs text-muted-foreground">
-          When this thread spawns subagents or runs a workflow, they show up here with live status
+          Workflows and directly spawned workers from this thread will appear here with live status
           and token usage.
         </p>
       </div>

@@ -1,6 +1,15 @@
 import type { ContextMenuItem, PreviewSessionSnapshot } from "@t3tools/contracts";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
-import { Bot, ClipboardList, FileDiff, Files, Globe2, Plus, TerminalSquare, X } from "lucide-react";
+import {
+  ClipboardList,
+  FileDiff,
+  Files,
+  Globe2,
+  Plus,
+  TerminalSquare,
+  Workflow,
+  X,
+} from "lucide-react";
 import {
   type MouseEvent as ReactMouseEvent,
   type ReactElement,
@@ -131,9 +140,9 @@ function RightPanelEmptyState(props: {
       onClick: props.onAddDiff,
     },
     {
-      label: "Agents",
-      description: "Watch subagents and workflows run.",
-      icon: Bot,
+      label: "Workflows",
+      description: "Watch workflows and their workers run.",
+      icon: Workflow,
       available: true,
       disabledReason: null,
       onClick: props.onAddAgents,
@@ -216,7 +225,7 @@ function surfaceTitle(
     case "plan":
       return "Plan";
     case "agents":
-      return "Agents";
+      return "Workflows";
     case "preview": {
       const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       if (!snapshot || snapshot.navStatus._tag === "Idle") return "Browser";
@@ -279,7 +288,7 @@ function SurfaceIcon({
     case "plan":
       return <ClipboardList className="size-3.5 shrink-0" />;
     case "agents":
-      return <Bot className="size-3.5 shrink-0" />;
+      return <Workflow className="size-3.5 shrink-0" />;
   }
 }
 
@@ -485,8 +494,8 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                     Diff
                   </SurfaceMenuItem>
                   <SurfaceMenuItem available onClick={props.onAddAgents}>
-                    <Bot />
-                    Agents
+                    <Workflow />
+                    Workflows
                   </SurfaceMenuItem>
                 </MenuPopup>
               </Menu>

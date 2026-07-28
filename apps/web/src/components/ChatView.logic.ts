@@ -4,6 +4,7 @@ import {
   ProjectId,
   type ModelSelection,
   type ProviderDriverKind,
+  type ProviderInteractionMode,
   type ServerProvider,
   type ScopedProjectRef,
   type ScopedThreadRef,
@@ -27,6 +28,28 @@ export const MAX_HIDDEN_MOUNTED_TERMINAL_THREADS = 10;
 export const MAX_HIDDEN_MOUNTED_PREVIEW_THREADS = 3;
 
 export const LastInvokedScriptByProjectSchema = Schema.Record(ProjectId, Schema.String);
+
+export function resolveComposerSidebar(input: {
+  interactionMode: ProviderInteractionMode;
+  hasProposedPlan: boolean;
+  activeRightPanelKind: string | null;
+}): {
+  kind: "plan" | "agents";
+  label: "Plan" | "Workflows";
+  isOpen: boolean;
+} {
+  const kind =
+    input.interactionMode === "plan" ||
+    input.hasProposedPlan ||
+    input.activeRightPanelKind === "plan"
+      ? "plan"
+      : "agents";
+  return {
+    kind,
+    label: kind === "plan" ? "Plan" : "Workflows",
+    isOpen: input.activeRightPanelKind === kind,
+  };
+}
 
 export function startNewThreadForProject(
   projectRef: ScopedProjectRef | null,

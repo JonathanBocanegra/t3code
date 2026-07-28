@@ -23,6 +23,7 @@ import {
   isBranchMismatchDismissedForSession,
   reconcileMountedTerminalThreadIds,
   reconcileRetainedMountedThreadIds,
+  resolveComposerSidebar,
   resolveThreadMetadataUpdateForNextTurn,
   resolveSendEnvMode,
   startNewThreadForProject,
@@ -84,6 +85,45 @@ const readySession = {
   lastError: null,
   updatedAt: "2026-03-29T00:00:10.000Z",
 };
+
+describe("resolveComposerSidebar", () => {
+  it("replaces the default Tasks control with Workflows", () => {
+    expect(
+      resolveComposerSidebar({
+        interactionMode: "default",
+        hasProposedPlan: false,
+        activeRightPanelKind: null,
+      }),
+    ).toEqual({ kind: "agents", label: "Workflows", isOpen: false });
+  });
+
+  it("reports the Workflows surface as open", () => {
+    expect(
+      resolveComposerSidebar({
+        interactionMode: "default",
+        hasProposedPlan: false,
+        activeRightPanelKind: "agents",
+      }),
+    ).toEqual({ kind: "agents", label: "Workflows", isOpen: true });
+  });
+
+  it("preserves Plan in plan mode and for an already-open historical Plan surface", () => {
+    expect(
+      resolveComposerSidebar({
+        interactionMode: "plan",
+        hasProposedPlan: false,
+        activeRightPanelKind: null,
+      }),
+    ).toEqual({ kind: "plan", label: "Plan", isOpen: false });
+    expect(
+      resolveComposerSidebar({
+        interactionMode: "default",
+        hasProposedPlan: false,
+        activeRightPanelKind: "plan",
+      }),
+    ).toEqual({ kind: "plan", label: "Plan", isOpen: true });
+  });
+});
 
 describe("resolveThreadMetadataUpdateForNextTurn", () => {
   const modelSelection = {
