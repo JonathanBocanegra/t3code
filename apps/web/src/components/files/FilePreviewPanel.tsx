@@ -12,9 +12,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { ChevronRight, Code2, Eye, FolderTree, Globe2, LoaderCircle } from "lucide-react";
+import { ChevronRight, Code2, Eye, FolderTree, Globe2, LoaderCircle, Shapes } from "lucide-react";
 import * as Schema from "effect/Schema";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { isBrowserPreviewFile, openFileInPreview } from "~/browser/openFileInPreview";
 import { useAssetUrlState } from "~/assets/assetUrls";
@@ -54,7 +54,11 @@ import { installFileEditorDismissal } from "./fileEditorDismissal";
 import { LocalCommentAnnotation } from "./LocalCommentAnnotation";
 import { projectFileCacheKey } from "./fileContentRevision";
 import { fileBreadcrumbs } from "./filePath";
-import { isMarkdownPreviewFile, setMarkdownTaskChecked } from "./filePreviewMode";
+import {
+  isExcalidrawPreviewFile,
+  isMarkdownPreviewFile,
+  setMarkdownTaskChecked,
+} from "./filePreviewMode";
 import { FileSaveCoordinator } from "./fileSaveCoordinator";
 import {
   confirmProjectFileQueryData,
@@ -62,6 +66,8 @@ import {
   setProjectFileQueryData,
   useProjectFileQuery,
 } from "./projectFilesQueryState";
+
+const CanvasPanel = lazy(() => import("~/components/canvas/CanvasPanel"));
 
 interface FilePreviewPanelProps {
   environmentId: EnvironmentId;
@@ -636,6 +642,41 @@ function RenderedMarkdownSurface({
   );
 }
 
+function RenderedExcalidrawSurface({
+  environmentId,
+  cwd,
+  relativePath,
+  threadRef,
+  onPendingChange,
+}: {
+  environmentId: EnvironmentId;
+  cwd: string;
+  relativePath: string;
+  threadRef: ScopedThreadRef;
+  onPendingChange: (relativePath: string, pending: boolean) => void;
+}) {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-muted-foreground text-sm">
+          <LoaderCircle className="size-4 animate-spin" />
+          Loading canvas…
+        </div>
+      }
+    >
+      <CanvasPanel
+        environmentId={environmentId}
+        cwd={cwd}
+        scenePath={relativePath}
+        threadRef={threadRef}
+        onGrabSelection={() => undefined}
+        onPendingChange={onPendingChange}
+        showToolbar={false}
+      />
+    </Suspense>
+  );
+}
+
 function initialExplorerOpen(): boolean {
   try {
     return getLocalStorageItem(FILE_EXPLORER_STORAGE_KEY, Schema.Boolean) ?? true;
@@ -676,12 +717,15 @@ export default function FilePreviewPanel({
     path: string | null;
     revealRequestId: number | null;
   }>({ path: null, revealRequestId: null });
+  const [excalidrawView, setExcalidrawView] = useState<string | null>(null);
   const breadcrumbRef = useRef<HTMLDivElement>(null);
   const isMarkdown = relativePath ? isMarkdownPreviewFile(relativePath) : false;
+  const isExcalidraw = relativePath ? isExcalidrawPreviewFile(relativePath) : false;
   const renderMarkdown =
     isMarkdown &&
     markdownView.path === relativePath &&
     (revealLine === null || markdownView.revealRequestId === revealRequestId);
+  const renderExcalidraw = isExcalidraw && excalidrawView === relativePath;
   const canOpenInBrowser =
     relativePath !== null && isPreviewSupportedInRuntime() && isBrowserPreviewFile(relativePath);
   const absolutePath = relativePath ? resolvePathLinkTarget(relativePath, cwd) : null;
@@ -806,6 +850,31 @@ export default function FilePreviewPanel({
               </TooltipPopup>
             </Tooltip>
           ) : null}
+          {isExcalidraw ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Toggle
+                    className="shrink-0"
+                    pressed={renderExcalidraw}
+                    onPressedChange={(pressed) => {
+                      setExcalidrawView(pressed ? relativePath : null);
+                    }}
+                    aria-label={
+                      renderExcalidraw ? "Show Excalidraw source" : "Show rendered Excalidraw"
+                    }
+                    variant="ghost"
+                    size="sm"
+                  >
+                    <Shapes className="size-3.5" />
+                  </Toggle>
+                }
+              />
+              <TooltipPopup>
+                {renderExcalidraw ? "Show Excalidraw source" : "Show rendered Excalidraw"}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
           {canOpenInBrowser ? (
             <Tooltip>
               <TooltipTrigger
@@ -875,7 +944,15 @@ export default function FilePreviewPanel({
               <LoaderCircle className="size-5 animate-spin" />
             </div>
           ) : relativePath && file.data ? (
-            isMarkdown && renderMarkdown ? (
+            isExcalidraw && renderExcalidraw ? (
+              <RenderedExcalidrawSurface
+                environmentId={environmentId}
+                cwd={cwd}
+                relativePath={relativePath}
+                threadRef={threadRef}
+                onPendingChange={onPendingChange}
+              />
+            ) : isMarkdown && renderMarkdown ? (
               <RenderedMarkdownSurface
                 environmentId={environmentId}
                 cwd={cwd}

@@ -111,6 +111,8 @@ export interface CanvasPanelProps {
   onGrabSelection: (contexts: CanvasContextSelection[], omittedCount: number) => void;
   /** Mirrors `FilePreviewPanel`, so the tab can show an unsaved-changes dot. */
   onPendingChange?: ((scenePath: string, pending: boolean) => void) | undefined;
+  /** Hide the canvas-local toolbar when embedded in another file surface. */
+  showToolbar?: boolean | undefined;
 }
 
 /**
@@ -137,6 +139,7 @@ export function CanvasPanel({
   threadRef,
   onGrabSelection,
   onPendingChange,
+  showToolbar = true,
 }: CanvasPanelProps) {
   const sceneAtom = getProjectFileQueryAtom(environmentId, cwd, scenePath);
   const result = useAtomValue(sceneAtom);
@@ -200,6 +203,7 @@ export function CanvasPanel({
       onGrabSelection={onGrabSelection}
       onPendingChange={onPendingChange}
       onReload={handleReload}
+      showToolbar={showToolbar}
     />
   );
 }
@@ -222,6 +226,7 @@ function CanvasSurface({
   onGrabSelection,
   onPendingChange,
   onReload,
+  showToolbar,
 }: CanvasSurfaceProps) {
   const { resolvedTheme } = useTheme();
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
@@ -291,39 +296,41 @@ function CanvasSurface({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-background">
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-border/60 border-b px-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-muted-foreground text-xs">{scenePath}</span>
-          <span
-            className={cn(
-              "shrink-0 text-[11px] text-muted-foreground/60 tabular-nums",
-              pendingSave ? "opacity-100" : "opacity-0",
-            )}
-            aria-live="polite"
-          >
-            Saving…
-          </span>
+      {showToolbar ? (
+        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-border/60 border-b px-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-muted-foreground text-xs">{scenePath}</span>
+            <span
+              className={cn(
+                "shrink-0 text-[11px] text-muted-foreground/60 tabular-nums",
+                pendingSave ? "opacity-100" : "opacity-0",
+              )}
+              aria-live="polite"
+            >
+              Saving…
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Reload scene from disk"
+              onClick={onReload}
+            >
+              <RotateCw />
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={selectionCount === 0}
+              onClick={handleGrabSelection}
+            >
+              <MessageSquarePlus />
+              {selectionCount > 0 ? `Add ${selectionCount} to chat` : "Add to chat"}
+            </Button>
+          </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Reload scene from disk"
-            onClick={onReload}
-          >
-            <RotateCw />
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={selectionCount === 0}
-            onClick={handleGrabSelection}
-          >
-            <MessageSquarePlus />
-            {selectionCount > 0 ? `Add ${selectionCount} to chat` : "Add to chat"}
-          </Button>
-        </div>
-      </div>
+      ) : null}
 
       {readOnly ? (
         <div className="flex shrink-0 items-start gap-2 border-border/60 border-b bg-warning/8 px-3 py-2">

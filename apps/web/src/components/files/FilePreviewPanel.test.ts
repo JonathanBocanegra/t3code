@@ -5,7 +5,11 @@ import {
   normalizeFileCommentRange,
   remapFileCommentAnnotations,
 } from "./fileCommentAnnotations";
-import { isMarkdownPreviewFile, setMarkdownTaskChecked } from "./filePreviewMode";
+import {
+  isExcalidrawPreviewFile,
+  isMarkdownPreviewFile,
+  setMarkdownTaskChecked,
+} from "./filePreviewMode";
 
 describe("file comment annotations", () => {
   it("normalizes and formats selected line ranges", () => {
@@ -63,6 +67,18 @@ describe("isMarkdownPreviewFile", () => {
   it("does not treat other text files as markdown", () => {
     expect(isMarkdownPreviewFile("docs/guide.txt")).toBe(false);
     expect(isMarkdownPreviewFile("docs/markdown.ts")).toBe(false);
+  });
+});
+
+describe("isExcalidrawPreviewFile", () => {
+  it("recognizes Excalidraw files case-insensitively", () => {
+    expect(isExcalidrawPreviewFile("docs/architecture.excalidraw")).toBe(true);
+    expect(isExcalidrawPreviewFile("docs/ARCHITECTURE.EXCALIDRAW")).toBe(true);
+  });
+
+  it("does not treat other JSON files as Excalidraw", () => {
+    expect(isExcalidrawPreviewFile("docs/architecture.json")).toBe(false);
+    expect(isExcalidrawPreviewFile("docs/excalidraw.txt")).toBe(false);
   });
 });
 
