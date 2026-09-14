@@ -55,6 +55,12 @@ export type ProviderSessionRuntime = typeof ProviderSessionRuntime.Type;
 export const GetProviderSessionRuntimeInput = Schema.Struct({ threadId: ThreadId });
 export type GetProviderSessionRuntimeInput = typeof GetProviderSessionRuntimeInput.Type;
 
+export const TouchProviderSessionRuntimeInput = Schema.Struct({
+  threadId: ThreadId,
+  lastSeenAt: IsoDateTime,
+});
+export type TouchProviderSessionRuntimeInput = typeof TouchProviderSessionRuntimeInput.Type;
+
 export const DeleteProviderSessionRuntimeInput = Schema.Struct({ threadId: ThreadId });
 export type DeleteProviderSessionRuntimeInput = typeof DeleteProviderSessionRuntimeInput.Type;
 
@@ -82,6 +88,11 @@ export class ProviderSessionRuntimeRepository extends Context.Service<
       Option.Option<ProviderSessionRuntime>,
       ProviderSessionRuntimeRepositoryError
     >;
+
+    /** Refresh the activity timestamp for an existing runtime row. */
+    readonly touch: (
+      input: TouchProviderSessionRuntimeInput,
+    ) => Effect.Effect<void, ProviderSessionRuntimeRepositoryError>;
 
     /**
      * List all provider runtime rows.
@@ -128,6 +139,7 @@ const GetRuntimeRequestSchema = Schema.Struct({
 });
 
 const DeleteRuntimeRequestSchema = GetRuntimeRequestSchema;
+const TouchRuntimeRequestSchema = TouchProviderSessionRuntimeInput;
 
 function toPersistenceSqlOrDecodeError(
   sqlOperation: string,
@@ -226,6 +238,16 @@ export const make = Effect.gen(function* () {
       `,
   });
 
+  const touchRuntimeRow = SqlSchema.void({
+    Request: TouchRuntimeRequestSchema,
+    execute: ({ threadId, lastSeenAt }) =>
+      sql`
+        UPDATE provider_session_runtime
+        SET last_seen_at = ${lastSeenAt}
+        WHERE thread_id = ${threadId}
+      `,
+  });
+
   const deleteRuntimeByThreadId = SqlSchema.void({
     Request: DeleteRuntimeRequestSchema,
     execute: ({ threadId }) =>
@@ -270,6 +292,17 @@ export const make = Effect.gen(function* () {
               Effect.map((runtime) => Option.some(runtime)),
             ),
         }),
+      ),
+    );
+
+  const touch: ProviderSessionRuntimeRepository["Service"]["touch"] = (input) =>
+    touchRuntimeRow(input).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "ProviderSessionRuntimeRepository.touch:query",
+          "ProviderSessionRuntimeRepository.touch:encodeRequest",
+          { threadId: input.threadId },
+        ),
       ),
     );
 
@@ -325,6 +358,7 @@ export const make = Effect.gen(function* () {
   return {
     upsert,
     getByThreadId,
+    touch,
     list,
     deleteByThreadId,
   } satisfies ProviderSessionRuntimeRepository["Service"];

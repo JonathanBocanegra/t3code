@@ -35,6 +35,10 @@ Two registries separate configuration from live processes:
 
 [`ProviderService`][service] sits on top. It combines the adapter registry with the provider session
 directory to route session and turn operations for a thread, so callers name a thread, not an agent.
+Provider runtime events refresh the session's persisted activity timestamp at most once per minute.
+The background reaper stops sessions with no user or provider activity for 30 minutes by default;
+self-hosted servers can override that threshold in milliseconds with
+`T3CODE_PROVIDER_SESSION_INACTIVITY_THRESHOLD_MS`.
 
 Adding a driver means writing the driver plus adapter and adding it to `BUILT_IN_DRIVERS`. No
 orchestration, contract, or client change is required for the common case.

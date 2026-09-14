@@ -1490,6 +1490,74 @@ routing.layer("ProviderServiceLive routing", (it) => {
 
 const fanout = makeProviderServiceLayer();
 fanout.layer("ProviderServiceLive fanout", (it) => {
+  it.effect("refreshes session activity from runtime events without writing on every event", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const runtimeRepository = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+      const session = yield* provider.startSession(asThreadId("thread-runtime-activity"), {
+        provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: codexInstanceId,
+        threadId: asThreadId("thread-runtime-activity"),
+        runtimeMode: "full-access",
+      });
+      const initial = yield* runtimeRepository.getByThreadId({ threadId: session.threadId });
+      assert.equal(Option.isSome(initial), true);
+      if (Option.isNone(initial)) return;
+
+      yield* advanceTestClock(1_000);
+      fanout.codex.emit({
+        type: "tool.started",
+        eventId: asEventId("evt-runtime-activity-1"),
+        provider: ProviderDriverKind.make("codex"),
+        createdAt: "2026-01-01T00:00:01.000Z",
+        threadId: session.threadId,
+      });
+      yield* advanceTestClock(20);
+
+      const firstTouch = yield* runtimeRepository.getByThreadId({ threadId: session.threadId });
+      assert.equal(Option.isSome(firstTouch), true);
+      if (Option.isNone(firstTouch)) return;
+      assert.equal(
+        Date.parse(firstTouch.value.lastSeenAt) > Date.parse(initial.value.lastSeenAt),
+        true,
+      );
+
+      yield* advanceTestClock(10_000);
+      fanout.codex.emit({
+        type: "tool.completed",
+        eventId: asEventId("evt-runtime-activity-2"),
+        provider: ProviderDriverKind.make("codex"),
+        createdAt: "2026-01-01T00:00:11.000Z",
+        threadId: session.threadId,
+      });
+      yield* advanceTestClock(20);
+
+      const debouncedTouch = yield* runtimeRepository.getByThreadId({ threadId: session.threadId });
+      assert.equal(Option.isSome(debouncedTouch), true);
+      if (Option.isNone(debouncedTouch)) return;
+      assert.equal(debouncedTouch.value.lastSeenAt, firstTouch.value.lastSeenAt);
+
+      yield* advanceTestClock(50_000);
+      fanout.codex.emit({
+        type: "turn.completed",
+        eventId: asEventId("evt-runtime-activity-3"),
+        provider: ProviderDriverKind.make("codex"),
+        createdAt: "2026-01-01T00:01:01.000Z",
+        threadId: session.threadId,
+      });
+      yield* advanceTestClock(20);
+
+      const nextTouch = yield* runtimeRepository.getByThreadId({ threadId: session.threadId });
+      assert.equal(Option.isSome(nextTouch), true);
+      if (Option.isSome(nextTouch)) {
+        assert.equal(
+          Date.parse(nextTouch.value.lastSeenAt) > Date.parse(firstTouch.value.lastSeenAt),
+          true,
+        );
+      }
+    }),
+  );
+
   it.effect("fans out adapter turn completion events", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService.ProviderService;

@@ -122,6 +122,48 @@ it.layer(makeDirectoryLayer(SqlitePersistenceMemory))("ProviderSessionDirectoryL
       }
     }));
 
+  it("touches only the activity timestamp of an existing binding", () =>
+    Effect.gen(function* () {
+      const directory = yield* ProviderSessionDirectory;
+      const runtimeRepository = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+      const threadId = ThreadId.make("thread-runtime-touch");
+      const originalLastSeenAt = "1970-01-01T00:00:00.000Z";
+
+      yield* runtimeRepository.upsert({
+        threadId,
+        providerName: "claudeAgent",
+        providerInstanceId: null,
+        adapterKey: "claudeAgent",
+        runtimeMode: "full-access",
+        status: "running",
+        lastSeenAt: originalLastSeenAt,
+        resumeCursor: { opaque: "resume-touch" },
+        runtimePayload: { cwd: "/tmp/touch" },
+      });
+
+      yield* directory.touch(threadId);
+
+      const runtime = yield* runtimeRepository.getByThreadId({ threadId });
+      assert.equal(Option.isSome(runtime), true);
+      if (Option.isSome(runtime)) {
+        assert.notEqual(runtime.value.lastSeenAt, originalLastSeenAt);
+        assert.deepEqual(
+          { ...runtime.value, lastSeenAt: originalLastSeenAt },
+          {
+            threadId,
+            providerName: "claudeAgent",
+            providerInstanceId: null,
+            adapterKey: "claudeAgent",
+            runtimeMode: "full-access",
+            status: "running",
+            lastSeenAt: originalLastSeenAt,
+            resumeCursor: { opaque: "resume-touch" },
+            runtimePayload: { cwd: "/tmp/touch" },
+          },
+        );
+      }
+    }));
+
   it("lists persisted bindings with metadata in oldest-first order", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;

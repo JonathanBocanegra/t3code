@@ -25,6 +25,7 @@ import {
   type ProviderSession,
 } from "@t3tools/contracts";
 import { causeErrorTag } from "@t3tools/shared/observability";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -64,7 +65,10 @@ const isModelSelection = Schema.is(ModelSelection);
  */
 export interface ProviderServiceLiveOptions {
   readonly canonicalEventLogger?: EventNdjsonLogger;
+  readonly runtimeActivityTouchIntervalMs?: number;
 }
+
+const DEFAULT_RUNTIME_ACTIVITY_TOUCH_INTERVAL_MS = 60_000;
 
 type ProviderServiceMethod<Name extends keyof ProviderService.ProviderService["Service"]> =
   ProviderService.ProviderService["Service"][Name];
@@ -213,6 +217,11 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
   const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistry;
   const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
   const runtimeEventPubSub = yield* PubSub.unbounded<ProviderRuntimeEvent>();
+  const runtimeActivityTouchedAt = yield* Ref.make(new Map<ThreadId, number>());
+  const runtimeActivityTouchIntervalMs = Math.max(
+    1,
+    options?.runtimeActivityTouchIntervalMs ?? DEFAULT_RUNTIME_ACTIVITY_TOUCH_INTERVAL_MS,
+  );
   const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
   const prepareMcpSession = (threadId: ThreadId, providerInstanceId: ProviderInstanceId) =>
     McpSessionRegistry.issueActiveMcpCredential({ threadId, providerInstanceId }).pipe(
@@ -281,6 +290,34 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       });
     });
 
+  const touchRuntimeActivity = (event: ProviderRuntimeEvent): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const touchedAt = yield* Ref.get(runtimeActivityTouchedAt);
+      const previousTouch = touchedAt.get(event.threadId);
+      if (previousTouch !== undefined && now - previousTouch < runtimeActivityTouchIntervalMs) {
+        return;
+      }
+
+      yield* directory.touch(event.threadId).pipe(
+        Effect.tap(() =>
+          Ref.update(runtimeActivityTouchedAt, (current) => {
+            const next = new Map(current);
+            next.set(event.threadId, now);
+            return next;
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("provider.session.activity-touch-failed", {
+            threadId: event.threadId,
+            provider: event.provider,
+            providerInstanceId: event.providerInstanceId,
+            cause,
+          }),
+        ),
+      );
+    });
+
   const processRuntimeEvent = (
     source: {
       readonly instanceId: ProviderInstanceId;
@@ -293,7 +330,10 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         increment(providerRuntimeEventsTotal, {
           provider: canonicalEvent.provider,
           eventType: canonicalEvent.type,
-        }).pipe(Effect.andThen(publishRuntimeEvent(canonicalEvent))),
+        }).pipe(
+          Effect.andThen(touchRuntimeActivity(canonicalEvent)),
+          Effect.andThen(publishRuntimeEvent(canonicalEvent)),
+        ),
       ),
     );
 
