@@ -160,10 +160,16 @@ class FakeCodexRuntime implements CodexSessionRuntimeShape {
   }
 }
 
-function makeRuntimeFactory() {
+function makeRuntimeFactory(factoryOptions?: {
+  readonly readThreadSnapshot?: CodexThreadSnapshot;
+}) {
   const runtimes: Array<FakeCodexRuntime> = [];
   const factory = vi.fn((options: CodexSessionRuntimeOptions) => {
     const runtime = new FakeCodexRuntime(options);
+    const readThreadSnapshot = factoryOptions?.readThreadSnapshot;
+    if (readThreadSnapshot) {
+      runtime.readThreadImpl.mockImplementation(() => Promise.resolve(readThreadSnapshot));
+    }
     runtimes.push(runtime);
     return Effect.succeed(runtime);
   });
@@ -496,6 +502,111 @@ const lifecycleLayer = it.layer(
     Layer.provideMerge(NodeServices.layer),
   ),
 );
+
+const rosterHydrationRuntimeFactory = makeRuntimeFactory({
+  readThreadSnapshot: {
+    threadId: "provider-thread-history",
+    turns: [
+      {
+        id: asTurnId("turn-history-1"),
+        items: [
+          {
+            type: "subAgentActivity",
+            id: "subagent-alpha-started",
+            agentThreadId: "child-alpha",
+            agentPath: "/root/alpha",
+            kind: "started",
+          },
+          {
+            type: "subAgentActivity",
+            id: "subagent-beta-started",
+            agentThreadId: "child-beta",
+            agentPath: "/root/beta",
+            kind: "started",
+          },
+        ],
+      },
+      {
+        id: asTurnId("turn-history-2"),
+        items: [
+          {
+            type: "subAgentActivity",
+            id: "subagent-alpha-interacted",
+            agentThreadId: "child-alpha",
+            agentPath: "/root/alpha",
+            kind: "interacted",
+          },
+          {
+            type: "subAgentActivity",
+            id: "subagent-beta-interrupted",
+            agentThreadId: "child-beta",
+            agentPath: "/root/beta",
+            kind: "interrupted",
+          },
+        ],
+      },
+    ],
+  },
+});
+const rosterHydrationLayer = it.layer(
+  Layer.effect(
+    CodexAdapter,
+    Effect.gen(function* () {
+      const codexConfig = decodeCodexSettings({});
+      return yield* makeCodexAdapter(codexConfig, {
+        makeRuntime: rosterHydrationRuntimeFactory.factory,
+      });
+    }),
+  ).pipe(
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+    Layer.provideMerge(ServerSettingsService.layerTest()),
+    Layer.provideMerge(providerSessionDirectoryTestLayer),
+    Layer.provideMerge(NodeServices.layer),
+  ),
+);
+
+rosterHydrationLayer("CodexAdapterLive resumed roster hydration", (it) => {
+  it.effect("rebuilds one deterministic workflow row per historical child", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CodexAdapter;
+
+      yield* adapter.startSession({
+        provider: ProviderDriverKind.make("codex"),
+        threadId: asThreadId("thread-resumed"),
+        resumeCursor: { threadId: "provider-thread-history" },
+        runtimeMode: "full-access",
+      });
+
+      const runtime = rosterHydrationRuntimeFactory.lastRuntime;
+      NodeAssert.ok(runtime);
+      NodeAssert.equal(runtime.readThreadImpl.mock.calls.length, 1);
+
+      const events = Array.from(yield* Stream.runCollect(Stream.take(adapter.streamEvents, 2)));
+      NodeAssert.equal(events.length, 2);
+
+      const alpha = events.find(
+        (event) => event.type === "task.updated" && event.payload.taskId === "child-alpha",
+      );
+      NodeAssert.equal(alpha?.type, "task.updated");
+      if (alpha?.type === "task.updated") {
+        NodeAssert.equal(alpha.payload.status, "idle");
+        NodeAssert.equal(alpha.payload.name, "alpha");
+        NodeAssert.equal(alpha.payload.timelineBypass, true);
+        NodeAssert.equal(alpha.raw?.method, "thread/read/agent-roster");
+      }
+
+      const beta = events.find(
+        (event) => event.type === "task.completed" && event.payload.taskId === "child-beta",
+      );
+      NodeAssert.equal(beta?.type, "task.completed");
+      if (beta?.type === "task.completed") {
+        NodeAssert.equal(beta.payload.status, "stopped");
+        NodeAssert.equal(beta.payload.name, "beta");
+        NodeAssert.equal(beta.payload.timelineBypass, true);
+      }
+    }),
+  );
+});
 
 function startLifecycleRuntime() {
   return Effect.gen(function* () {

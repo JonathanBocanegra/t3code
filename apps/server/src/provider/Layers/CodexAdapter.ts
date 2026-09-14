@@ -11,6 +11,7 @@ import {
   type CanonicalItemType,
   type CanonicalRequestType,
   type CodexSettings,
+  EventId,
   ProviderDriverKind,
   type ProviderEvent,
   ProviderInstanceId,
@@ -27,6 +28,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Crypto from "effect/Crypto";
+import * as DateTime from "effect/DateTime";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -60,6 +62,7 @@ import {
   type CodexSessionRuntimeError,
   type CodexSessionRuntimeOptions,
   type CodexSessionRuntimeShape,
+  type CodexThreadSnapshot,
 } from "./CodexSessionRuntime.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogger.ts";
 import { resolveCodexLaunchArgs } from "./codexLaunchArgs.ts";
@@ -692,6 +695,75 @@ function mapCollabAgentActivity(
     default:
       return [];
   }
+}
+
+/**
+ * `thread/resume` restores Codex's conversation but does not replay child
+ * notifications. Rebuild the missing roster from the typed thread snapshot so
+ * old chats do not depend on observing another live spawn before Workflows can
+ * show anything.
+ *
+ * A fresh app-server does not load historical child threads, so non-interrupted
+ * identities are idle-and-resumable. Keep only each child's latest activity;
+ * this makes repeated resumes deterministic and bounds the emitted baseline.
+ */
+function mapAgentRosterSnapshot(
+  snapshot: CodexThreadSnapshot,
+  canonicalThreadId: ThreadId,
+  createdAt: string,
+): ReadonlyArray<ProviderRuntimeEvent> {
+  const latestByAgent = new Map<
+    string,
+    {
+      readonly turnId: CodexThreadSnapshot["turns"][number]["id"];
+      readonly item: Extract<
+        CodexThreadSnapshot["turns"][number]["items"][number],
+        { type: "subAgentActivity" }
+      >;
+    }
+  >();
+
+  for (const turn of snapshot.turns) {
+    for (const item of turn.items) {
+      if (item.type !== "subAgentActivity") continue;
+      latestByAgent.set(item.agentThreadId, { turnId: turn.id, item });
+    }
+  }
+
+  return Array.from(latestByAgent.values(), ({ turnId, item }) => {
+    const nickname =
+      item.agentPath.split("/").findLast((segment) => segment.length > 0) ?? item.agentThreadId;
+    const base = {
+      eventId: EventId.make(`codex.agent-roster:${snapshot.threadId}:${item.agentThreadId}`),
+      provider: PROVIDER,
+      threadId: canonicalThreadId,
+      createdAt,
+      turnId,
+      raw: {
+        source: "codex.app-server.notification" as const,
+        method: "thread/read/agent-roster",
+        payload: item,
+      },
+    } as const;
+    const identity = {
+      taskId: RuntimeTaskId.make(item.agentThreadId),
+      name: nickname,
+      agentType: "Codex subagent",
+      timelineBypass: true,
+    } as const;
+
+    return item.kind === "interrupted"
+      ? {
+          ...base,
+          type: "task.completed" as const,
+          payload: { ...identity, status: "stopped" as const },
+        }
+      : {
+          ...base,
+          type: "task.updated" as const,
+          payload: { ...identity, status: "idle" as const },
+        };
+  });
 }
 
 function mapToRuntimeEvents(
@@ -1685,6 +1757,20 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             ),
           ),
         );
+
+        if (isCodexResumeCursorSchema(input.resumeCursor)) {
+          const hydratedAt = DateTime.formatIso(yield* DateTime.now);
+          const rosterEvents = yield* runtime.readThread.pipe(
+            Effect.map((snapshot) => mapAgentRosterSnapshot(snapshot, input.threadId, hydratedAt)),
+            Effect.catch((cause) =>
+              Effect.logWarning("codex.agent-roster.hydration-failed", {
+                threadId: input.threadId,
+                detail: cause.message,
+              }).pipe(Effect.as<ReadonlyArray<ProviderRuntimeEvent>>([])),
+            ),
+          );
+          yield* Queue.offerAll(runtimeEventQueue, rosterEvents);
+        }
 
         sessions.set(input.threadId, {
           threadId: input.threadId,
