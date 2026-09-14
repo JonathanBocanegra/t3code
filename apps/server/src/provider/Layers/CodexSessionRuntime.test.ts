@@ -188,6 +188,18 @@ describe("isRecoverableThreadResumeError", () => {
     );
   });
 
+  it("matches missing rollout errors from Codex state drift", () => {
+    assert.equal(
+      isRecoverableThreadResumeError(
+        new CodexErrors.CodexAppServerRequestError({
+          code: -32603,
+          errorMessage: "no rollout found for thread id 019ecef1-ee61-7873-9faf-c88115e82469",
+        }),
+      ),
+      true,
+    );
+  });
+
   it("ignores non-recoverable resume errors", () => {
     assert.equal(
       isRecoverableThreadResumeError(
@@ -236,7 +248,7 @@ describe("openCodexThread", () => {
           return Effect.fail(
             new CodexErrors.CodexAppServerRequestError({
               code: -32603,
-              errorMessage: "thread not found",
+              errorMessage: "no rollout found for thread id stale-thread",
             }),
           );
         }

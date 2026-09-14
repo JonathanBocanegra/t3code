@@ -21,6 +21,10 @@ export const BRAND_ASSET_PATHS = {
   developmentWebFavicon16Png: "assets/dev/blueprint-web-favicon-16x16.png",
   developmentWebFavicon32Png: "assets/dev/blueprint-web-favicon-32x32.png",
   developmentWebAppleTouchIconPng: "assets/dev/blueprint-web-apple-touch-180.png",
+
+  guinnessMacIconPng: "assets/guinness/lovely-day-macos-1024.png",
+  guinnessLinuxIconPng: "assets/guinness/lovely-day-universal-1024.png",
+  guinnessWindowsIconIco: "assets/guinness/lovely-day-windows.ico",
 } as const;
 
 export type WebAssetBrand = "development" | "nightly" | "production";

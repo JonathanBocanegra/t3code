@@ -5,7 +5,7 @@ import { resolveElectronLaunchCommand } from "./electron-launcher.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const desktopDir = resolve(__dirname, "..");
-const mainJs = resolve(desktopDir, "dist-electron/main.cjs");
+const mainJs = resolve(desktopDir, "dist-electron/bootstrap.cjs");
 
 console.log("\nLaunching Electron smoke test...");
 

@@ -26,6 +26,7 @@ export interface DesktopSettings {
   readonly tailscaleServePort: number;
   readonly updateChannel: DesktopUpdateChannel;
   readonly updateChannelConfiguredByUser: boolean;
+  readonly wslBackendRoot: string;
 }
 
 export interface DesktopSettingsChange {
@@ -41,6 +42,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
   updateChannel: "latest",
   updateChannelConfiguredByUser: false,
+  wslBackendRoot: "",
 };
 
 const DesktopSettingsDocument = Schema.Struct({
@@ -49,6 +51,7 @@ const DesktopSettingsDocument = Schema.Struct({
   tailscaleServePort: Schema.optionalKey(Schema.Number),
   updateChannel: Schema.optionalKey(DesktopUpdateChannelSchema),
   updateChannelConfiguredByUser: Schema.optionalKey(Schema.Boolean),
+  wslBackendRoot: Schema.optionalKey(Schema.String),
 });
 
 type DesktopSettingsDocument = typeof DesktopSettingsDocument.Type;
@@ -104,6 +107,10 @@ function normalizeTailscaleServePort(value: unknown): number {
     : DEFAULT_TAILSCALE_SERVE_PORT;
 }
 
+function normalizeOptionalString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
 function normalizeDesktopSettingsDocument(
   parsed: DesktopSettingsDocument,
   appVersion: string,
@@ -124,6 +131,7 @@ function normalizeDesktopSettingsDocument(
       ? Option.getOrElse(parsedUpdateChannel, () => defaultSettings.updateChannel)
       : defaultSettings.updateChannel,
     updateChannelConfiguredByUser,
+    wslBackendRoot: normalizeOptionalString(parsed.wslBackendRoot),
   };
 }
 
@@ -147,6 +155,9 @@ function toDesktopSettingsDocument(
   }
   if (settings.updateChannelConfiguredByUser !== defaults.updateChannelConfiguredByUser) {
     document.updateChannelConfiguredByUser = settings.updateChannelConfiguredByUser;
+  }
+  if (settings.wslBackendRoot !== defaults.wslBackendRoot) {
+    document.wslBackendRoot = settings.wslBackendRoot;
   }
 
   return document;
@@ -194,7 +205,7 @@ function setUpdateChannel(
       };
 }
 
-function readSettings(
+export function readSettings(
   fileSystem: FileSystem.FileSystem,
   settingsPath: string,
   appVersion: string,

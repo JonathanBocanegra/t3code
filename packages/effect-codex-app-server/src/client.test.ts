@@ -1,9 +1,11 @@
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -152,6 +154,46 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
       );
 
       assert.equal(initialized.userAgent, "mock-codex-app-server");
+    }),
+  );
+
+  it.effect("can leave child stderr for caller-owned diagnostics", () =>
+    Effect.gen(function* () {
+      const handle = yield* makeHandle({
+        CODEX_APP_SERVER_TEST_STDERR_BYTES: "64",
+      });
+      const scope = yield* Scope.make();
+      const clientLayer = CodexClient.layerChildProcess(handle, { drainStderr: false });
+      const context = yield* Layer.buildWithScope(clientLayer, scope);
+
+      const stderrCollector = handle.stderr.pipe(
+        Stream.decodeText(),
+        Stream.take(1),
+        Stream.runCollect,
+      );
+      const stderrFiber = yield* stderrCollector.pipe(Effect.forkScoped);
+      const chunks = yield* Effect.gen(function* () {
+        const client = yield* CodexClient.CodexAppServerClient;
+        const initialized = yield* client.request("initialize", {
+          clientInfo: {
+            name: "effect-codex-app-server-test",
+            title: "Effect Codex App Server Test",
+            version: "0.0.0",
+          },
+          capabilities: {
+            experimentalApi: true,
+            optOutNotificationMethods: null,
+          },
+        });
+        assert.equal(initialized.userAgent, "mock-codex-app-server");
+        return yield* Fiber.join(stderrFiber);
+      }).pipe(
+        Effect.timeout("5 seconds"),
+        Effect.provide(context),
+        Effect.ensuring(Scope.close(scope, Exit.void)),
+      );
+
+      assert.equal(Array.from(chunks).join("").length, 64);
     }),
   );
 });

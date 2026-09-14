@@ -32,6 +32,24 @@ const makeCheckpointStore = Effect.gen(function* () {
     return handle.driver.checkpoints satisfies VcsCheckpointOps;
   });
 
+  const detectCheckpoints = Effect.fn("CheckpointStore.detectCheckpoints")(function* (
+    operation: string,
+    cwd: string,
+  ) {
+    const handle = yield* vcsRegistry.detect({ cwd });
+    if (!handle) {
+      return null;
+    }
+    if (!handle.driver.checkpoints) {
+      return yield* new VcsUnsupportedOperationError({
+        operation,
+        kind: handle.kind,
+        detail: `${handle.kind} driver does not implement checkpoint operations.`,
+      });
+    }
+    return handle.driver.checkpoints satisfies VcsCheckpointOps;
+  });
+
   const isGitRepository: CheckpointStoreShape["isGitRepository"] = (cwd) =>
     vcsRegistry.resolve({ cwd, requestedKind: "git" }).pipe(
       Effect.map(() => true),
@@ -41,13 +59,19 @@ const makeCheckpointStore = Effect.gen(function* () {
   const captureCheckpoint: CheckpointStoreShape["captureCheckpoint"] = Effect.fn(
     "captureCheckpoint",
   )(function* (input) {
-    const checkpoints = yield* resolveCheckpoints("CheckpointStore.captureCheckpoint", input.cwd);
+    const checkpoints = yield* detectCheckpoints("CheckpointStore.captureCheckpoint", input.cwd);
+    if (!checkpoints) {
+      return;
+    }
     return yield* checkpoints.captureCheckpoint(input);
   });
 
   const hasCheckpointRef: CheckpointStoreShape["hasCheckpointRef"] = Effect.fn("hasCheckpointRef")(
     function* (input) {
-      const checkpoints = yield* resolveCheckpoints("CheckpointStore.hasCheckpointRef", input.cwd);
+      const checkpoints = yield* detectCheckpoints("CheckpointStore.hasCheckpointRef", input.cwd);
+      if (!checkpoints) {
+        return false;
+      }
       return yield* checkpoints.hasCheckpointRef(input);
     },
   );
@@ -61,7 +85,10 @@ const makeCheckpointStore = Effect.gen(function* () {
 
   const diffCheckpoints: CheckpointStoreShape["diffCheckpoints"] = Effect.fn("diffCheckpoints")(
     function* (input) {
-      const checkpoints = yield* resolveCheckpoints("CheckpointStore.diffCheckpoints", input.cwd);
+      const checkpoints = yield* detectCheckpoints("CheckpointStore.diffCheckpoints", input.cwd);
+      if (!checkpoints) {
+        return "";
+      }
       return yield* checkpoints.diffCheckpoints(input);
     },
   );
@@ -69,10 +96,10 @@ const makeCheckpointStore = Effect.gen(function* () {
   const deleteCheckpointRefs: CheckpointStoreShape["deleteCheckpointRefs"] = Effect.fn(
     "deleteCheckpointRefs",
   )(function* (input) {
-    const checkpoints = yield* resolveCheckpoints(
-      "CheckpointStore.deleteCheckpointRefs",
-      input.cwd,
-    );
+    const checkpoints = yield* detectCheckpoints("CheckpointStore.deleteCheckpointRefs", input.cwd);
+    if (!checkpoints) {
+      return;
+    }
     return yield* checkpoints.deleteCheckpointRefs(input);
   });
 

@@ -33,6 +33,8 @@
     "dist:desktop:win": "node scripts/build-desktop-artifact.ts --platform win --target nsis",
     "dist:desktop:win:arm64": "node scripts/build-desktop-artifact.ts --platform win --target nsis --arch arm64",
     "dist:desktop:win:x64": "node scripts/build-desktop-artifact.ts --platform win --target nsis --arch x64",
+    "dist:desktop:guinness:win": "T3CODE_DESKTOP_PRODUCT_NAME=Guinness T3CODE_DESKTOP_ICON_BRAND=guinness T3CODE_DESKTOP_APP_ID=com.jobocane.guinness T3CODE_DESKTOP_EXECUTABLE_NAME=guinness T3CODE_DESKTOP_ARTIFACT_NAME='Guinness-${version}-${arch}.${ext}' T3CODE_DESKTOP_PROTOCOL_SCHEME=guinness T3CODE_DESKTOP_USER_DATA_DIR_NAME=guinness T3CODE_DESKTOP_LEGACY_USER_DATA_DIR_NAME=Guinness node scripts/build-desktop-artifact.ts --platform win --target nsis",
+    "dist:desktop:guinness:dir": "T3CODE_DESKTOP_PRODUCT_NAME=Guinness T3CODE_DESKTOP_ICON_BRAND=guinness T3CODE_DESKTOP_APP_ID=com.jobocane.guinness T3CODE_DESKTOP_EXECUTABLE_NAME=guinness T3CODE_DESKTOP_ARTIFACT_NAME='Guinness-${version}-${arch}.${ext}' T3CODE_DESKTOP_PROTOCOL_SCHEME=guinness T3CODE_DESKTOP_USER_DATA_DIR_NAME=guinness T3CODE_DESKTOP_LEGACY_USER_DATA_DIR_NAME=Guinness node scripts/build-desktop-artifact.ts --platform win --target dir",
     "release:smoke": "node scripts/release-smoke.ts",
     "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/*/dist apps/*/dist-electron packages/*/dist .vite-plus apps/*/.vite-plus packages/*/.vite-plus",
     "sync:repos": "node scripts/sync-reference-repos.ts"
@@ -53,5 +55,22 @@
     "workerDirectory": [
       "apps/web/public"
     ]
-  }
+  },
+  "version": "1.0.0",
+  "description": "T3 Code is a minimal web GUI for coding agents (currently Codex, Claude, Cursor, and OpenCode, more coming soon).",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pingdotgg/t3code.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/pingdotgg/t3code/issues"
+  },
+  "homepage": "https://github.com/pingdotgg/t3code#readme"
 }

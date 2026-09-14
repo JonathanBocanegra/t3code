@@ -20,6 +20,7 @@ const PersistedServerObservabilitySettingsDocument = Schema.Struct({
 const encodePersistedServerObservabilitySettingsDocument = Schema.encodeEffect(
   Schema.fromJsonString(PersistedServerObservabilitySettingsDocument),
 );
+const encodeJsonString = Schema.encodeEffect(Schema.UnknownFromJsonString);
 
 const serverExposureLayer = Layer.succeed(DesktopServerExposure.DesktopServerExposure, {
   getState: Effect.die("unexpected getState"),
@@ -95,6 +96,16 @@ const withHarness = <A, E, R>(
     );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
+const wslWindowsEnvironment = {
+  platform: "win32",
+  appVersion: "1.2.3",
+  baseDir: "C:\\Users\\Ada\\.t3",
+  desktopSettingsPath: "C:\\Users\\Ada\\.t3\\dev\\desktop-settings.json",
+  serverSettingsPath: "C:\\Users\\Ada\\.t3\\dev\\settings.json",
+  backendEntryPath: "\\\\wsl.localhost\\Ubuntu\\home\\ada\\repo\\apps\\server\\dist\\bin.mjs",
+  backendCwd: "\\\\wsl.localhost\\Ubuntu\\home\\ada\\repo",
+} as DesktopEnvironment.DesktopEnvironmentShape;
+
 describe("DesktopBackendConfiguration", () => {
   it.effect("resolves backend start config with a stable scoped bootstrap token", () =>
     withHarness(
@@ -152,6 +163,91 @@ describe("DesktopBackendConfiguration", () => {
         assert.equal(config.bootstrap.otlpMetricsUrl, "http://127.0.0.1:4318/v1/metrics");
       }),
     ),
+  );
+
+  it.effect("uses WSL to launch the backend when a Windows desktop points at a WSL checkout", () =>
+    Effect.gen(function* () {
+      const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+      const config = yield* configuration.resolve;
+
+      assert.equal(config.executablePath, "C:\\Windows\\System32\\wsl.exe");
+      assert.equal(config.entryPath, wslWindowsEnvironment.backendEntryPath);
+      assert.equal(config.cwd, wslWindowsEnvironment.backendCwd);
+      assert.equal(config.processCwd, "C:\\Windows");
+      assert.isUndefined(config.env.ELECTRON_RUN_AS_NODE);
+      assert.equal(config.bootstrap.t3Home, "/mnt/c/Users/Ada/.t3");
+      assert.deepEqual(config.launch, {
+        type: "wsl",
+        distroName: "Ubuntu",
+        linuxEntryPath: "/home/ada/repo/apps/server/dist/bin.mjs",
+        linuxCwd: "/home/ada/repo",
+      });
+    }).pipe(
+      Effect.provide(
+        DesktopBackendConfiguration.layer.pipe(
+          Layer.provideMerge(serverExposureLayer),
+          Layer.provideMerge(
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, wslWindowsEnvironment),
+          ),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("uses the configured WSL backend root for packaged Windows apps", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const tempDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-backend-config-test-",
+      });
+      const desktopSettingsPath = `${tempDir}/desktop-settings.json`;
+      const environment = {
+        platform: "win32",
+        appVersion: "1.2.3",
+        baseDir: "D:\\Users\\Ada\\.t3",
+        desktopSettingsPath,
+        serverSettingsPath: `${tempDir}/settings.json`,
+        backendEntryPath:
+          "D:\\Users\\Ada\\AppData\\Local\\Programs\\Guinness\\resources\\app.asar\\apps\\server\\dist\\bin.mjs",
+        backendCwd: "D:\\Users\\Ada",
+      } as DesktopEnvironment.DesktopEnvironmentShape;
+
+      yield* fileSystem.writeFileString(
+        desktopSettingsPath,
+        `${yield* encodeJsonString({
+          wslBackendRoot: "\\\\wsl.localhost\\Ubuntu\\home\\ada\\repo",
+        })}\n`,
+      );
+
+      const config = yield* Effect.gen(function* () {
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+        return yield* configuration.resolve;
+      }).pipe(
+        Effect.provide(
+          DesktopBackendConfiguration.layer.pipe(
+            Layer.provideMerge(serverExposureLayer),
+            Layer.provideMerge(Layer.succeed(DesktopEnvironment.DesktopEnvironment, environment)),
+          ),
+        ),
+      );
+
+      assert.equal(config.executablePath, "C:\\Windows\\System32\\wsl.exe");
+      assert.equal(
+        config.entryPath,
+        "\\\\wsl.localhost\\Ubuntu\\home\\ada\\repo\\apps\\server\\dist\\bin.mjs",
+      );
+      assert.equal(config.cwd, "\\\\wsl.localhost\\Ubuntu\\home\\ada\\repo");
+      assert.equal(config.processCwd, "C:\\Windows");
+      assert.isUndefined(config.env.ELECTRON_RUN_AS_NODE);
+      assert.equal(config.bootstrap.t3Home, "/mnt/d/Users/Ada/.t3");
+      assert.deepEqual(config.launch, {
+        type: "wsl",
+        distroName: "Ubuntu",
+        linuxEntryPath: "/home/ada/repo/apps/server/dist/bin.mjs",
+        linuxCwd: "/home/ada/repo",
+      });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("omits backend observability endpoints when settings are missing", () =>

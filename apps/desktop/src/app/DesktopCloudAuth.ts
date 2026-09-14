@@ -51,8 +51,13 @@ export class DesktopCloudAuth extends Context.Service<DesktopCloudAuth, DesktopC
   "@t3tools/desktop/app/DesktopCloudAuth",
 ) {}
 
-export function resolveCloudAuthCallbackScheme(input: { readonly isDevelopment: boolean }): string {
-  return input.isDevelopment ? DEVELOPMENT_CLOUD_AUTH_CALLBACK_SCHEME : CLOUD_AUTH_CALLBACK_SCHEME;
+export function resolveCloudAuthCallbackScheme(input: {
+  readonly isDevelopment: boolean;
+  readonly packagedScheme?: string;
+}): string {
+  return input.isDevelopment
+    ? DEVELOPMENT_CLOUD_AUTH_CALLBACK_SCHEME
+    : (input.packagedScheme ?? CLOUD_AUTH_CALLBACK_SCHEME);
 }
 
 export function buildCloudAuthCallbackUrl(input: {
@@ -201,6 +206,7 @@ const make = Effect.gen(function* () {
     createRequest: Effect.gen(function* () {
       const scheme = resolveCloudAuthCallbackScheme({
         isDevelopment: environment.isDevelopment,
+        packagedScheme: environment.protocolScheme,
       });
       const state = yield* makeCloudAuthRequestState.pipe(
         Effect.mapError((cause) => new DesktopCloudAuthCallbackServerError({ cause })),
@@ -227,6 +233,7 @@ const make = Effect.gen(function* () {
       const runPromise = Effect.runPromiseWith(context);
       const scheme = resolveCloudAuthCallbackScheme({
         isDevelopment: environment.isDevelopment,
+        packagedScheme: environment.protocolScheme,
       });
 
       yield* Scope.addFinalizer(

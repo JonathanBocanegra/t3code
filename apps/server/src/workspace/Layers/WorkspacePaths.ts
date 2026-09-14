@@ -1,3 +1,5 @@
+import { normalizeWslUncPathForHost } from "@t3tools/shared/wslPaths";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -30,11 +32,13 @@ function expandHomePath(input: string, path: Path.Path): string {
 export const makeWorkspacePaths = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const platform = yield* HostProcessPlatform;
 
   const normalizeWorkspaceRoot: WorkspacePathsShape["normalizeWorkspaceRoot"] = Effect.fn(
     "WorkspacePaths.normalizeWorkspaceRoot",
   )(function* (workspaceRoot, options) {
-    const normalizedWorkspaceRoot = path.resolve(expandHomePath(workspaceRoot.trim(), path));
+    const hostWorkspaceRoot = normalizeWslUncPathForHost(workspaceRoot.trim(), platform);
+    const normalizedWorkspaceRoot = path.resolve(expandHomePath(hostWorkspaceRoot, path));
     let workspaceStat = yield* fileSystem
       .stat(normalizedWorkspaceRoot)
       .pipe(Effect.orElseSucceed(() => null));

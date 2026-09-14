@@ -13,7 +13,7 @@ import * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { Argument, Flag } from "effect/unstable/cli";
 
-import { readBootstrapEnvelope } from "../bootstrap.ts";
+import { readBootstrapEnvelope, readBootstrapEnvelopeBase64 } from "../bootstrap.ts";
 import {
   DEFAULT_PORT,
   deriveServerPaths,
@@ -117,6 +117,10 @@ const EnvServerConfig = Config.all({
     Config.map(Option.getOrUndefined),
   ),
   bootstrapFd: Config.int("T3CODE_BOOTSTRAP_FD").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  desktopBootstrapBase64: Config.string("T3CODE_DESKTOP_BOOTSTRAP_BASE64").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
@@ -232,10 +236,18 @@ export const resolveServerConfig = (
       tailscaleServePort: flags.tailscaleServePort ?? Option.none(),
     } satisfies CliServerFlags;
     const bootstrapFd = Option.getOrUndefined(normalizedFlags.bootstrapFd) ?? env.bootstrapFd;
+    const desktopBootstrapBase64 = env.desktopBootstrapBase64?.trim();
     const bootstrapEnvelope =
       bootstrapFd !== undefined
         ? yield* readBootstrapEnvelope(DesktopBackendBootstrap, bootstrapFd)
-        : Option.none();
+        : desktopBootstrapBase64 && desktopBootstrapBase64.length > 0
+          ? yield* readBootstrapEnvelopeBase64(DesktopBackendBootstrap, desktopBootstrapBase64)
+          : Option.none();
+    if (desktopBootstrapBase64 !== undefined) {
+      yield* Effect.sync(() => {
+        delete process.env.T3CODE_DESKTOP_BOOTSTRAP_BASE64;
+      });
+    }
     const bootstrap = Option.getOrUndefined(bootstrapEnvelope);
 
     const mode: RuntimeMode = Option.getOrElse(

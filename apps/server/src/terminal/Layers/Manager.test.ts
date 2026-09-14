@@ -269,6 +269,28 @@ const createManager = (
     }),
   );
 
+const createManagerWithMockedDirectoryCwd = (
+  mockedCwd: string,
+  options: CreateManagerOptions = {},
+) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const patchedFileSystem = {
+      ...fileSystem,
+      stat: (...args: Parameters<typeof fileSystem.stat>) => {
+        const [target] = args;
+        if (target === mockedCwd) {
+          return fileSystem.stat(process.cwd());
+        }
+        return fileSystem.stat(...args);
+      },
+    };
+
+    return yield* createManager(5, options).pipe(
+      Effect.provideService(FileSystem.FileSystem, patchedFileSystem),
+    );
+  });
+
 const withHostPlatform = (platform: NodeJS.Platform) =>
   Layer.succeed(HostProcessPlatform, platform);
 
@@ -1137,6 +1159,52 @@ it.layer(
           args: ["-NoLogo"],
         }),
       );
+    }),
+  );
+
+  it.effect("opens WSL UNC cwd through wsl.exe on Windows", () =>
+    Effect.gen(function* () {
+      const wslCwd = "\\\\wsl.localhost\\Ubuntu-24.04\\home\\ada\\repo";
+      const { manager, ptyAdapter } = yield* createManagerWithMockedDirectoryCwd(wslCwd, {
+        env: {
+          ComSpec: "C:\\Windows\\System32\\cmd.exe",
+          PATH: "C:\\Windows\\System32",
+          SystemRoot: "C:\\Windows",
+        },
+      }).pipe(Effect.provide(withHostPlatform("win32")));
+
+      yield* manager.open(openInput({ cwd: wslCwd }));
+
+      expect(ptyAdapter.spawnInputs[0]).toEqual(
+        expect.objectContaining({
+          shell: "C:\\Windows\\System32\\wsl.exe",
+          args: ["--distribution", "Ubuntu-24.04", "--cd", "/home/ada/repo"],
+          cwd: "C:\\Windows",
+        }),
+      );
+    }),
+  );
+
+  it.effect("does not fall back to PowerShell for WSL UNC cwd when wsl.exe is missing", () =>
+    Effect.gen(function* () {
+      const wslCwd = "\\\\wsl$\\Ubuntu\\home\\ada\\repo";
+      const ptyAdapter = new FakePtyAdapter();
+      ptyAdapter.spawnFailures.push(new Error("spawn wsl.exe ENOENT"));
+      const { manager } = yield* createManagerWithMockedDirectoryCwd(wslCwd, {
+        ptyAdapter,
+        env: {
+          ComSpec: "C:\\Windows\\System32\\cmd.exe",
+          PATH: "C:\\Windows\\System32",
+          SystemRoot: "C:\\Windows",
+        },
+      }).pipe(Effect.provide(withHostPlatform("win32")));
+
+      const result = yield* Effect.exit(manager.open(openInput({ cwd: wslCwd })));
+
+      expect(Exit.isFailure(result)).toBe(true);
+      expect(ptyAdapter.spawnInputs.map((input) => input.shell)).toEqual([
+        "C:\\Windows\\System32\\wsl.exe",
+      ]);
     }),
   );
 

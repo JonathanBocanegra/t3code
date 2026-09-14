@@ -1,4 +1,5 @@
 import { WS_METHODS } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -86,12 +87,22 @@ const recordRpcStreamMetrics = <E>(
     );
   });
 
+const logRpcFailure = (method: string, cause: Cause.Cause<unknown>): Effect.Effect<void> =>
+  Effect.logError("websocket rpc failed").pipe(
+    Effect.annotateLogs({
+      "rpc.method": method,
+      "rpc.transport": "websocket",
+      cause: Cause.pretty(cause),
+    }),
+  );
+
 export const observeRpcEffect = <A, E, R>(
   method: string,
   effect: Effect.Effect<A, E, R>,
   traceAttributes?: Readonly<Record<string, unknown>>,
 ): Effect.Effect<A, E, R> => {
   const instrumented = effect.pipe(
+    Effect.onError((cause) => logRpcFailure(method, cause)),
     withMetrics({
       counter: rpcRequestsTotal,
       timer: rpcRequestDuration,
@@ -112,7 +123,10 @@ export const observeRpcStream = <A, E, R>(
   const instrumented = Stream.unwrap(
     Effect.gen(function* () {
       const startedAt = yield* Clock.currentTimeNanos;
-      return stream.pipe(Stream.onExit((exit) => recordRpcStreamMetrics(method, startedAt, exit)));
+      return stream.pipe(
+        Stream.onError((cause) => logRpcFailure(method, cause)),
+        Stream.onExit((exit) => recordRpcStreamMetrics(method, startedAt, exit)),
+      );
     }),
   );
 
@@ -131,6 +145,7 @@ export const observeRpcStreamEffect = <A, StreamError, StreamContext, EffectErro
 
       if (Exit.isFailure(exit)) {
         yield* recordRpcStreamMetrics(method, startedAt, exit);
+        yield* logRpcFailure(method, exit.cause);
         return yield* Effect.failCause(exit.cause);
       }
 

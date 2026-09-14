@@ -166,6 +166,10 @@
     "./hostProcess": {
       "types": "./src/hostProcess.ts",
       "import": "./src/hostProcess.ts"
+    },
+    "./wslPaths": {
+      "types": "./src/wslPaths.ts",
+      "import": "./src/wslPaths.ts"
     }
   },
   "scripts": {

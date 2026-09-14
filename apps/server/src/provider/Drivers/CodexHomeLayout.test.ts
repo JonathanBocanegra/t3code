@@ -79,6 +79,28 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
         });
       }),
     );
+
+    it.effect("normalizes WSL UNC Codex home paths before resolving on Linux", () =>
+      Effect.gen(function* () {
+        const homePath = "\\\\wsl.localhost\\Ubuntu\\home\\jobocane\\.codex";
+        const shadowHomePath = "\\\\wsl.localhost\\Ubuntu\\home\\jobocane\\.codex-shadow";
+
+        const layout = yield* resolveCodexHomeLayout(
+          decodeCodexSettings({
+            homePath,
+            shadowHomePath,
+          }),
+          "linux",
+        );
+
+        expect(layout).toMatchObject({
+          mode: "authOverlay",
+          sharedHomePath: "/home/jobocane/.codex",
+          effectiveHomePath: "/home/jobocane/.codex-shadow",
+          continuationKey: "codex:home:/home/jobocane/.codex",
+        });
+      }),
+    );
   });
 
   describe("materializeCodexShadowHome", () => {

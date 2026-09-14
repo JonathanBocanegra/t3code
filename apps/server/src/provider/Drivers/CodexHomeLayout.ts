@@ -1,8 +1,9 @@
-import * as NodeOS from "node:os";
-
 import { ProviderDriverKind, type CodexSettings } from "@t3tools/contracts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { normalizeWslUncPathForHost } from "@t3tools/shared/wslPaths";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as NodeOS from "node:os";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as PlatformError from "effect/PlatformError";
@@ -31,19 +32,27 @@ const KNOWN_SHARED_DIRECTORIES = [
 const PRIVATE_ENTRY_NAMES = new Set(["auth.json", "models_cache.json"]);
 const SHADOW_LOCAL_ENTRY_NAMES = new Set(["log", "memories", "tmp"]);
 
-function resolveHomePath(path: Path.Path, value: string | undefined): string {
-  const expanded =
-    value && value.trim().length > 0
-      ? expandHomePath(value)
-      : path.join(NodeOS.homedir(), ".codex");
-  return path.resolve(expanded);
+function resolveConfiguredPath(path: Path.Path, platform: NodeJS.Platform, value: string): string {
+  const expanded = expandHomePath(value);
+  const hostPath = normalizeWslUncPathForHost(expanded, platform);
+  return path.resolve(hostPath);
+}
+
+function resolveHomePath(
+  path: Path.Path,
+  platform: NodeJS.Platform,
+  value: string | undefined,
+): string {
+  const homePath = value && value.trim().length > 0 ? value : path.join(NodeOS.homedir(), ".codex");
+  return resolveConfiguredPath(path, platform, homePath);
 }
 
 export const resolveCodexHomeLayout = Effect.fn("resolveCodexHomeLayout")(function* (
   config: CodexSettings,
+  platform: NodeJS.Platform = HostProcessPlatform.defaultValue(),
 ): Effect.fn.Return<CodexHomeLayout, never, Path.Path> {
   const path = yield* Path.Path;
-  const sharedHomePath = resolveHomePath(path, config.homePath);
+  const sharedHomePath = resolveHomePath(path, platform, config.homePath);
   const shadowHomePath = config.shadowHomePath.trim();
   if (shadowHomePath.length === 0) {
     return {
@@ -54,7 +63,7 @@ export const resolveCodexHomeLayout = Effect.fn("resolveCodexHomeLayout")(functi
     };
   }
 
-  const effectiveHomePath = path.resolve(expandHomePath(shadowHomePath));
+  const effectiveHomePath = resolveConfiguredPath(path, platform, shadowHomePath);
   return {
     mode: "authOverlay",
     sharedHomePath,

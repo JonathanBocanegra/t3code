@@ -5,7 +5,7 @@ import { desktopDir, resolveElectronLaunchCommand } from "./electron-launcher.mj
 const childEnv = { ...process.env };
 delete childEnv.ELECTRON_RUN_AS_NODE;
 
-const electronCommand = resolveElectronLaunchCommand(["dist-electron/main.cjs"]);
+const electronCommand = resolveElectronLaunchCommand(["dist-electron/bootstrap.cjs"]);
 const child = spawn(electronCommand.electronPath, electronCommand.args, {
   stdio: "inherit",
   cwd: desktopDir,

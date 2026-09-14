@@ -58,6 +58,7 @@ const TestHttpClientLive = Layer.succeed(
 const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
   enabled: false,
   binaryPath: "codex",
+  runInWsl: false,
   homePath: "",
   shadowHomePath: "",
   customModels: [],

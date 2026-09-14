@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
-import { watch } from "node:fs";
+import { readdirSync, statSync, watch } from "node:fs";
 import * as NodeOS from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import {
   desktopDir,
@@ -10,6 +10,8 @@ import {
 } from "./electron-launcher.mjs";
 import { waitForResources } from "./wait-for-resources.mjs";
 
+const repoRoot = resolve(desktopDir, "..", "..");
+const serverSourceDir = join(repoRoot, "apps", "server", "src");
 const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
 if (!devServerUrl) {
   throw new Error("VITE_DEV_SERVER_URL is required for desktop development.");
@@ -22,12 +24,13 @@ if (!Number.isInteger(port) || port <= 0) {
 }
 
 const requiredFiles = [
+  "dist-electron/bootstrap.cjs",
   "dist-electron/main.cjs",
   "dist-electron/preload.cjs",
   "../server/dist/bin.mjs",
 ];
 const watchedDirectories = [
-  { directory: "dist-electron", files: new Set(["main.cjs", "preload.cjs"]) },
+  { directory: "dist-electron", files: new Set(["bootstrap.cjs", "main.cjs", "preload.cjs"]) },
   { directory: "../server/dist", files: new Set(["bin.mjs"]) },
 ];
 const forcedShutdownTimeoutMs = 1_500;
@@ -58,6 +61,8 @@ let currentApp = null;
 let restartQueue = Promise.resolve();
 const expectedExits = new WeakSet();
 const watchers = [];
+let serverBundleBuild = null;
+let serverBundleBuildQueued = false;
 
 function killChildTreeByPid(pid, signal) {
   if (hostPlatform === "win32" || typeof pid !== "number") {
@@ -85,7 +90,7 @@ function startApp() {
     : [];
   const launchArgs = devProtocolClient
     ? electronArgs
-    : [...electronArgs, `--t3code-dev-root=${desktopDir}`, "dist-electron/main.cjs"];
+    : [...electronArgs, `--t3code-dev-root=${desktopDir}`, "dist-electron/bootstrap.cjs"];
   const electronCommand = resolveElectronLaunchCommand(launchArgs);
   const app = spawn(electronCommand.electronPath, electronCommand.args, {
     cwd: desktopDir,
@@ -178,6 +183,67 @@ function scheduleRestart() {
   }, restartDebounceMs);
 }
 
+function runServerBundleBuild(reason) {
+  if (serverBundleBuild !== null) {
+    serverBundleBuildQueued = true;
+    return serverBundleBuild;
+  }
+
+  serverBundleBuild = new Promise((resolveBuild) => {
+    console.log(`[dev-electron] rebuilding server bundle (${reason})`);
+    const child = spawn("vp", ["run", "--filter", "t3", "build:bundle"], {
+      cwd: repoRoot,
+      env: childEnv,
+      stdio: "inherit",
+      shell: hostPlatform === "win32",
+    });
+
+    child.once("error", (error) => {
+      console.error("[dev-electron] failed to start server bundle build", error);
+      resolveBuild();
+    });
+
+    child.once("exit", (code, signal) => {
+      if (signal !== null) {
+        console.error(`[dev-electron] server bundle build exited via ${signal}`);
+      } else if (code !== 0) {
+        console.error(`[dev-electron] server bundle build exited with code ${code}`);
+      }
+      resolveBuild();
+    });
+  }).finally(() => {
+    serverBundleBuild = null;
+    if (serverBundleBuildQueued && !shuttingDown) {
+      serverBundleBuildQueued = false;
+      void runServerBundleBuild("queued source change");
+    }
+  });
+
+  return serverBundleBuild;
+}
+
+function collectWatchDirectories(root) {
+  const directories = [root];
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    const childPath = join(root, entry.name);
+    directories.push(...collectWatchDirectories(childPath));
+  }
+  return directories;
+}
+
+function isServerSourceFile(filename) {
+  return (
+    typeof filename === "string" &&
+    (filename.endsWith(".ts") ||
+      filename.endsWith(".tsx") ||
+      filename.endsWith(".mts") ||
+      filename.endsWith(".json"))
+  );
+}
+
 function startWatchers() {
   for (const { directory, files } of watchedDirectories) {
     const watcher = watch(
@@ -191,6 +257,25 @@ function startWatchers() {
         scheduleRestart();
       },
     );
+
+    watchers.push(watcher);
+  }
+
+  for (const directory of collectWatchDirectories(serverSourceDir)) {
+    const watcher = watch(directory, { persistent: true }, (_eventType, filename) => {
+      if (!isServerSourceFile(filename)) {
+        return;
+      }
+      const target = join(directory, filename);
+      try {
+        if (statSync(target).isDirectory()) {
+          return;
+        }
+      } catch {
+        // Deleted or moving files still require a rebuild.
+      }
+      void runServerBundleBuild(`source change: ${target}`);
+    });
 
     watchers.push(watcher);
   }
@@ -228,6 +313,7 @@ async function shutdown(exitCode) {
   process.exit(exitCode);
 }
 
+await runServerBundleBuild("startup");
 startWatchers();
 cleanupStaleDevApps();
 startApp();

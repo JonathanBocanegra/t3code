@@ -16,6 +16,7 @@ describe("ProviderSettingsForm helpers", () => {
     expect(codex).toBeDefined();
     expect(deriveProviderSettingsFields(codex!).map((field) => field.key)).toEqual([
       "binaryPath",
+      "runInWsl",
       "homePath",
       "shadowHomePath",
     ]);

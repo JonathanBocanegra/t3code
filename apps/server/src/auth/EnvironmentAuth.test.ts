@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AuthAdministrativeScopes } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -31,6 +32,14 @@ const makeEnvironmentAuthLayer = (overrides?: Partial<ServerConfigShape>) =>
     Layer.provide(makeServerConfigLayer(overrides)),
   );
 
+const unsafeNoAuthConfigProviderLayer = ConfigProvider.layer(
+  ConfigProvider.fromEnv({
+    env: {
+      T3CODE_UNSAFE_NO_AUTH: "true",
+    },
+  }),
+);
+
 const makeCookieRequest = (
   sessionToken: string,
 ): Parameters<EnvironmentAuth.EnvironmentAuthShape["authenticateHttpRequest"]>[0] =>
@@ -49,6 +58,32 @@ const requestMetadata = {
 };
 
 it.layer(NodeServices.layer)("EnvironmentAuth.layer", (it) => {
+  it.effect("authenticates local requests without credentials in unsafe no-auth mode", () =>
+    Effect.gen(function* () {
+      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const request = { cookies: {}, headers: {} } as Parameters<
+        EnvironmentAuth.EnvironmentAuthShape["authenticateHttpRequest"]
+      >[0];
+
+      const sessionState = yield* serverAuth.getSessionState(request);
+      const authenticated = yield* serverAuth.authenticateHttpRequest(request);
+      const websocket = yield* serverAuth.authenticateWebSocketUpgrade(request);
+
+      expect(sessionState.authenticated).toBe(true);
+      if (sessionState.authenticated) {
+        expect(sessionState.auth.policy).toBe("unsafe-no-auth");
+        expect(sessionState.scopes).toEqual(AuthAdministrativeScopes);
+      }
+      expect(authenticated.subject).toBe("unsafe-no-auth");
+      expect(authenticated.scopes).toEqual(AuthAdministrativeScopes);
+      expect(websocket.subject).toBe("unsafe-no-auth");
+    }).pipe(
+      Effect.provide(
+        makeEnvironmentAuthLayer().pipe(Layer.provideMerge(unsafeNoAuthConfigProviderLayer)),
+      ),
+    ),
+  );
+
   it.effect("classifies invalid bootstrap credential failures for the HTTP boundary", () =>
     Effect.sync(() => {
       const error = EnvironmentAuth.toBootstrapExchangeError(

@@ -125,6 +125,7 @@ const SERVER_CONFIG: ServerConfigType = {
   availableEditors: [],
   observability: {
     logsDirectoryPath: "/tmp/logs",
+    errorStreamPath: "/tmp/logs/errors.ndjson",
     localTracingEnabled: false,
     otlpTracesEnabled: false,
     otlpMetricsEnabled: false,

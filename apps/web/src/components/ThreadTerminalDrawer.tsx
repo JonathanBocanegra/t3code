@@ -332,6 +332,7 @@ export function TerminalViewport({
       threadId,
       terminalId,
       cwd,
+      restartIfNotRunning: true,
       ...(worktreePath !== undefined ? { worktreePath } : {}),
       ...(runtimeEnv ? { env: runtimeEnv } : {}),
     },

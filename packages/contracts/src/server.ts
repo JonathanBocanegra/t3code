@@ -206,6 +206,7 @@ export const isProviderAvailable = (snapshot: ServerProvider): boolean =>
 
 export const ServerObservability = Schema.Struct({
   logsDirectoryPath: TrimmedNonEmptyString,
+  errorStreamPath: TrimmedNonEmptyString,
   localTracingEnabled: Schema.Boolean,
   otlpTracesUrl: Schema.optional(TrimmedNonEmptyString),
   otlpTracesEnabled: Schema.Boolean,

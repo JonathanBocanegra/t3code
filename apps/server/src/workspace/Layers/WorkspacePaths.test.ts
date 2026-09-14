@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { it, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -42,6 +43,21 @@ it.layer(TestLayer)("WorkspacePathsLive", (it) => {
         const cwd = yield* makeTempDir();
 
         const resolved = yield* workspacePaths.normalizeWorkspaceRoot(cwd);
+
+        expect(resolved).toBe(cwd);
+      }),
+    );
+
+    it.effect("normalizes WSL UNC roots to native Linux paths", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcessPlatform) !== "linux") {
+          return;
+        }
+        const workspacePaths = yield* WorkspacePaths;
+        const cwd = yield* makeTempDir();
+        const uncCwd = `\\\\wsl.localhost\\Ubuntu\\${cwd.slice(1).replaceAll("/", "\\")}`;
+
+        const resolved = yield* workspacePaths.normalizeWorkspaceRoot(uncCwd);
 
         expect(resolved).toBe(cwd);
       }),

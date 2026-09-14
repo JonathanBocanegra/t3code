@@ -155,6 +155,15 @@ it.effect("discovers editors through the service API", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("treats missing editor commands as unavailable instead of failing discovery", () =>
+  Effect.gen(function* () {
+    const launcher = yield* ExternalLauncher;
+    const editors = yield* launcher.resolveAvailableEditors();
+
+    assert.deepEqual(editors, []);
+  }).pipe(Effect.provide(testLayer({ platform: "linux", env: { PATH: "" } }))),
+);
+
 it.effect("rejects unknown editors through the service API", () =>
   Effect.gen(function* () {
     const launcher = yield* ExternalLauncher;

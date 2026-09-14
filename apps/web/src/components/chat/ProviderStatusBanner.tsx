@@ -10,7 +10,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
 }: {
   status: ServerProvider | null;
 }) {
-  if (!status || status.status === "ready" || status.status === "disabled") {
+  if (!shouldShowProviderStatusBanner(status)) {
     return null;
   }
 
@@ -53,3 +53,15 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
     </div>
   );
 });
+
+export function shouldShowProviderStatusBanner(
+  status: ServerProvider | null,
+): status is ServerProvider {
+  if (!status || status.status === "ready" || status.status === "disabled") {
+    return false;
+  }
+
+  const isPendingInitialCheck =
+    status.status === "warning" && !status.installed && status.auth.status === "unknown";
+  return !isPendingInitialCheck;
+}

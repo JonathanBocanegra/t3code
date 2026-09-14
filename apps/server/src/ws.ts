@@ -768,6 +768,7 @@ const makeWsRpcLayer = (currentSession: AuthenticatedSession) =>
           availableEditors: yield* externalLauncher.resolveAvailableEditors(),
           observability: {
             logsDirectoryPath: config.logsDir,
+            errorStreamPath: config.serverErrorStreamPath,
             localTracingEnabled: true,
             ...(config.otlpTracesUrl !== undefined ? { otlpTracesUrl: config.otlpTracesUrl } : {}),
             otlpTracesEnabled: config.otlpTracesUrl !== undefined,

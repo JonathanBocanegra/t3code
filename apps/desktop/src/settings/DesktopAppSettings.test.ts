@@ -21,6 +21,7 @@ const DesktopSettingsPatch = Schema.Struct({
   tailscaleServePort: Schema.optionalKey(Schema.Number),
   updateChannel: Schema.optionalKey(Schema.Literals(["latest", "nightly"])),
   updateChannelConfiguredByUser: Schema.optionalKey(Schema.Boolean),
+  wslBackendRoot: Schema.optionalKey(Schema.String),
 });
 
 const decodeDesktopSettingsPatch = Schema.decodeEffect(Schema.fromJsonString(DesktopSettingsPatch));
@@ -95,6 +96,7 @@ describe("DesktopSettings", () => {
       tailscaleServePort: 443,
       updateChannel: "nightly",
       updateChannelConfiguredByUser: false,
+      wslBackendRoot: "",
     } satisfies DesktopSettingsValue);
   });
 
@@ -108,6 +110,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 8443,
           updateChannel: "latest",
           updateChannelConfiguredByUser: true,
+          wslBackendRoot: "  \\\\wsl.localhost\\Ubuntu\\home\\ada\\repo  ",
         });
 
         assert.deepEqual(yield* settings.load, {
@@ -116,6 +119,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 8443,
           updateChannel: "latest",
           updateChannelConfiguredByUser: true,
+          wslBackendRoot: "\\\\wsl.localhost\\Ubuntu\\home\\ada\\repo",
         } satisfies DesktopSettingsValue);
 
         const exposure = yield* settings.setServerExposureMode("local-only");
@@ -186,6 +190,7 @@ describe("DesktopSettings", () => {
             "serverExposureMode": "network-accessible",
             "tailscaleServeEnabled": true,
             "tailscaleServePort": 8443,
+            "wslBackendRoot": "  \\\\wsl.localhost\\Ubuntu\\home\\ada\\repo  ",
           }\n`,
         );
 
@@ -195,6 +200,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 8443,
           updateChannel: "latest",
           updateChannelConfiguredByUser: false,
+          wslBackendRoot: "\\\\wsl.localhost\\Ubuntu\\home\\ada\\repo",
         } satisfies DesktopSettingsValue);
       }),
     ),
@@ -234,6 +240,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 443,
           updateChannel: "nightly",
           updateChannelConfiguredByUser: false,
+          wslBackendRoot: "",
         } satisfies DesktopSettingsValue);
       }),
       { appVersion: "0.0.17-nightly.20260415.1" },
@@ -256,6 +263,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 443,
           updateChannel: "latest",
           updateChannelConfiguredByUser: true,
+          wslBackendRoot: "",
         } satisfies DesktopSettingsValue);
       }),
       { appVersion: "0.0.17-nightly.20260415.1" },
@@ -277,6 +285,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 443,
           updateChannel: "latest",
           updateChannelConfiguredByUser: false,
+          wslBackendRoot: "",
         } satisfies DesktopSettingsValue);
       }),
     ),

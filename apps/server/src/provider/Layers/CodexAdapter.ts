@@ -37,7 +37,9 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as EffectCodexSchema from "effect-codex-app-server/schema";
 
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
+import { normalizeWslUncPathForHost } from "@t3tools/shared/wslPaths";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 
@@ -120,6 +122,20 @@ function mapCodexRuntimeError(
     cause: error,
   });
 }
+
+const logCodexProviderProcessFailure = (
+  phase: "create-runtime" | "start-session",
+  error: ProviderAdapterProcessError,
+): Effect.Effect<void> =>
+  Effect.logError("codex provider process failed").pipe(
+    Effect.annotateLogs({
+      provider: error.provider,
+      threadId: error.threadId,
+      phase,
+      detail: error.detail,
+      cause: error.cause,
+    }),
+  );
 
 type CodexLifecycleItem =
   | EffectCodexSchema.V2ItemStartedNotification["item"]
@@ -1354,6 +1370,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const crypto = yield* Crypto.Crypto;
   const serverConfig = yield* Effect.service(ServerConfig);
+  const hostPlatform = yield* HostProcessPlatform;
   const nativeEventLogger =
     options?.nativeEventLogger ??
     (options?.nativeEventLogPath !== undefined
@@ -1387,13 +1404,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             ? getCodexServiceTierOptionValue(input.modelSelection)
             : undefined;
         const mcpSession = McpProviderSession.readMcpProviderSession(input.threadId);
+        const cwd = normalizeWslUncPathForHost(input.cwd ?? process.cwd(), hostPlatform);
         const runtimeInput: CodexSessionRuntimeOptions = {
           threadId: input.threadId,
           providerInstanceId: boundInstanceId,
-          cwd: input.cwd ?? process.cwd(),
+          cwd,
           binaryPath: codexConfig.binaryPath,
           ...(options?.environment ? { environment: options.environment } : {}),
           ...(codexConfig.homePath ? { homePath: codexConfig.homePath } : {}),
+          runInWsl: codexConfig.runInWsl,
           ...(isCodexResumeCursorSchema(input.resumeCursor)
             ? { resumeCursor: input.resumeCursor }
             : {}),
@@ -1436,6 +1455,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 cause,
               }),
           ),
+          Effect.tapError((error) => logCodexProviderProcessFailure("create-runtime", error)),
         );
 
         const eventFiber = yield* Stream.runForEach(runtime.events, (event) =>
@@ -1465,6 +1485,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 cause,
               }),
           ),
+          Effect.tapError((error) => logCodexProviderProcessFailure("start-session", error)),
           Effect.onError(() =>
             runtime.close.pipe(
               Effect.andThen(Effect.ignore(Scope.close(sessionScope, Exit.void))),

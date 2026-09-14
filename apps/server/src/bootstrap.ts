@@ -6,6 +6,7 @@ import type { Readable } from "node:stream";
 
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Encoding from "effect/Encoding";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
@@ -17,6 +18,40 @@ class BootstrapError extends Data.TaggedError("BootstrapError")<{
   readonly message: string;
   readonly cause?: unknown;
 }> {}
+
+function decodeBootstrapEnvelope<A, I>(
+  schema: Schema.Codec<A, I>,
+  raw: string,
+): Effect.Effect<A, BootstrapError> {
+  const parsed = decodeJsonResult(schema)(raw.trimEnd());
+  if (Result.isSuccess(parsed)) {
+    return Effect.succeed(parsed.success);
+  }
+
+  return Effect.fail(
+    new BootstrapError({
+      message: "Failed to decode bootstrap envelope.",
+      cause: parsed.failure,
+    }),
+  );
+}
+
+export const readBootstrapEnvelopeBase64 = Effect.fn("readBootstrapEnvelopeBase64")(function* <
+  A,
+  I,
+>(schema: Schema.Codec<A, I>, encoded: string): Effect.fn.Return<Option.Option<A>, BootstrapError> {
+  const raw = yield* Effect.fromResult(Encoding.decodeBase64String(encoded)).pipe(
+    Effect.mapError(
+      (cause) =>
+        new BootstrapError({
+          message: "Failed to decode bootstrap envelope.",
+          cause,
+        }),
+    ),
+  );
+
+  return Option.some(yield* decodeBootstrapEnvelope(schema, raw));
+});
 
 export const readBootstrapEnvelope = Effect.fn("readBootstrapEnvelope")(function* <A, I>(
   schema: Schema.Codec<A, I>,
@@ -62,19 +97,7 @@ export const readBootstrapEnvelope = Effect.fn("readBootstrapEnvelope")(function
     };
 
     const handleLine = (line: string) => {
-      const parsed = decodeJsonResult(schema)(line);
-      if (Result.isSuccess(parsed)) {
-        resume(Effect.succeedSome(parsed.success));
-      } else {
-        resume(
-          Effect.fail(
-            new BootstrapError({
-              message: "Failed to decode bootstrap envelope.",
-              cause: parsed.failure,
-            }),
-          ),
-        );
-      }
+      resume(decodeBootstrapEnvelope(schema, line).pipe(Effect.map(Option.some)));
     };
 
     const handleClose = () => {

@@ -668,6 +668,7 @@ function createBaseServerConfig(): ServerConfig {
     availableEditors: ["cursor"],
     observability: {
       logsDirectoryPath: "/repo/project/.t3/logs",
+      errorStreamPath: "/repo/project/.t3/logs/errors.ndjson",
       localTracingEnabled: true,
       otlpTracesUrl: "http://localhost:4318/v1/traces",
       otlpTracesEnabled: true,

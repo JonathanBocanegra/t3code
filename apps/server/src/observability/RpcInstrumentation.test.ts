@@ -4,7 +4,9 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Logger from "effect/Logger";
 import * as Metric from "effect/Metric";
+import * as References from "effect/References";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -114,6 +116,36 @@ describe("RpcInstrumentation", () => {
       );
     }),
   );
+
+  it.effect("logs unary RPC failures for attachable diagnostics", () => {
+    const records: Array<{
+      readonly message: string;
+      readonly annotations: Record<string, unknown>;
+    }> = [];
+    const logger = Logger.make(({ fiber, message }) => {
+      records.push({
+        message: String(message),
+        annotations: fiber.getRef(References.CurrentLogAnnotations),
+      });
+    });
+
+    return Effect.gen(function* () {
+      yield* Effect.exit(
+        observeRpcEffect("rpc.instrumentation.failure.logged", Effect.fail("boom"), {
+          "rpc.aggregate": "test",
+        }),
+      ).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+
+      assert.equal(
+        records.some(
+          (record) =>
+            record.message === "websocket rpc failed" &&
+            record.annotations["rpc.method"] === "rpc.instrumentation.failure.logged",
+        ),
+        true,
+      );
+    });
+  });
 
   it.effect("records subscription activation metrics for stream RPC handlers", () =>
     Effect.gen(function* () {

@@ -3,6 +3,7 @@ import * as NodeOS from "node:os";
 import { assert, expect, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Encoding from "effect/Encoding";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -378,6 +379,75 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         expect(yield* fs.exists(directory)).toBe(true);
       }
       expect(resolved.cwd).toBe(path.resolve(customCwd));
+    }),
+  );
+
+  it.effect("uses base64 desktop bootstrap env values when no fd is provided", () =>
+    Effect.gen(function* () {
+      const { join } = yield* Path.Path;
+      const baseDir = join(NodeOS.tmpdir(), "t3-cli-config-bootstrap-base64");
+      const bootstrapJson = yield* encodeDesktopBootstrap(
+        makeDesktopBootstrap({
+          port: 4899,
+          t3Home: baseDir,
+          host: "0.0.0.0",
+          desktopBootstrapToken: "desktop-bootstrap-base64-token",
+          tailscaleServeEnabled: true,
+          tailscaleServePort: 8443,
+        }),
+      );
+      const derivedPaths = yield* deriveServerPaths(baseDir, undefined);
+
+      const resolved = yield* resolveServerConfig(
+        {
+          mode: Option.none(),
+          port: Option.none(),
+          host: Option.none(),
+          baseDir: Option.none(),
+          cwd: Option.none(),
+          devUrl: Option.none(),
+          noBrowser: Option.none(),
+          bootstrapFd: Option.none(),
+          autoBootstrapProjectFromCwd: Option.none(),
+          logWebSocketEvents: Option.none(),
+          tailscaleServeEnabled: Option.none(),
+          tailscaleServePort: Option.none(),
+        },
+        Option.none(),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: {
+                  T3CODE_DESKTOP_BOOTSTRAP_BASE64: Encoding.encodeBase64(bootstrapJson),
+                },
+              }),
+            ),
+            NetService.layer,
+          ),
+        ),
+      );
+
+      expect(resolved).toEqual({
+        logLevel: "Info",
+        ...defaultObservabilityConfig,
+        mode: "desktop",
+        port: 4899,
+        cwd: process.cwd(),
+        baseDir,
+        ...derivedPaths,
+        host: "0.0.0.0",
+        staticDir: undefined,
+        devUrl: undefined,
+        noBrowser: true,
+        startupPresentation: "browser",
+        desktopBootstrapToken: "desktop-bootstrap-base64-token",
+        autoBootstrapProjectFromCwd: false,
+        logWebSocketEvents: false,
+        tailscaleServeEnabled: true,
+        tailscaleServePort: 8443,
+      });
     }),
   );
 

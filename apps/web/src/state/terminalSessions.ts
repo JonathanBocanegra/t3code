@@ -96,6 +96,7 @@ export function useTerminalController(input: {
   readonly terminal: TerminalAttachInput;
 }) {
   const writeTerminal = useAtomSet(terminalEnvironment.write, { mode: "promise" });
+  const openTerminal = useAtomSet(terminalEnvironment.open, { mode: "promise" });
   const resizeTerminal = useAtomSet(terminalEnvironment.resize, { mode: "promise" });
   const clearTerminal = useAtomSet(terminalEnvironment.clear, { mode: "promise" });
   const restartTerminal = useAtomSet(terminalEnvironment.restart, { mode: "promise" });
@@ -103,21 +104,47 @@ export function useTerminalController(input: {
   const session = useAttachedTerminalSession(input);
   const { environmentId, terminal } = input;
 
+  const ensureRunning = useCallback(
+    (dimensions?: { readonly cols: number; readonly rows: number }) => {
+      if (session.status === "running") {
+        return Promise.resolve();
+      }
+      if (terminal.cwd === undefined) {
+        return Promise.resolve();
+      }
+      return openTerminal({
+        environmentId,
+        input: {
+          threadId: terminal.threadId,
+          terminalId: terminal.terminalId,
+          cwd: terminal.cwd,
+          ...dimensions,
+          ...(terminal.worktreePath !== undefined ? { worktreePath: terminal.worktreePath } : {}),
+          ...(terminal.env !== undefined ? { env: terminal.env } : {}),
+        },
+      }).then(() => undefined);
+    },
+    [environmentId, openTerminal, session.status, terminal],
+  );
+
   const write = useCallback(
-    (data: string) =>
-      writeTerminal({
+    async (data: string) => {
+      await ensureRunning();
+      return writeTerminal({
         environmentId,
         input: {
           threadId: terminal.threadId,
           terminalId: terminal.terminalId,
           data,
         },
-      }),
-    [environmentId, terminal.terminalId, terminal.threadId, writeTerminal],
+      });
+    },
+    [ensureRunning, environmentId, terminal.terminalId, terminal.threadId, writeTerminal],
   );
   const resize = useCallback(
-    (cols: number, rows: number) =>
-      resizeTerminal({
+    async (cols: number, rows: number) => {
+      await ensureRunning({ cols, rows });
+      return resizeTerminal({
         environmentId,
         input: {
           threadId: terminal.threadId,
@@ -125,8 +152,9 @@ export function useTerminalController(input: {
           cols,
           rows,
         },
-      }),
-    [environmentId, resizeTerminal, terminal.terminalId, terminal.threadId],
+      });
+    },
+    [ensureRunning, environmentId, resizeTerminal, terminal.terminalId, terminal.threadId],
   );
   const clear = useCallback(
     () =>

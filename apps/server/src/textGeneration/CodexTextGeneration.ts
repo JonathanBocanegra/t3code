@@ -9,6 +9,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { type CodexSettings, type ModelSelection } from "@t3tools/contracts";
 import { sanitizeBranchFragment, sanitizeFeatureBranchName } from "@t3tools/shared/git";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
 import { resolveAttachmentPath } from "../attachmentStore.ts";
@@ -35,6 +36,12 @@ import {
 } from "./TextGenerationUtils.ts";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { getCodexServiceTierOptionValue } from "../codexModelOptions.ts";
+import {
+  makeCodexWslSpawnInput,
+  shouldRunCodexInWsl,
+  toCodexWslPath,
+  type CodexSpawnInput,
+} from "../provider/Drivers/CodexWsl.ts";
 
 const CODEX_GIT_TEXT_GENERATION_REASONING_EFFORT = "low";
 const CODEX_TIMEOUT_MS = 180_000;
@@ -51,6 +58,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   const path = yield* Path.Path;
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverConfig = yield* Effect.service(ServerConfig);
+  const hostPlatform = yield* HostProcessPlatform;
   const resolvedEnvironment = environment ?? process.env;
 
   type MaterializedImageAttachments = {
@@ -182,39 +190,53 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         getModelSelectionStringOptionValue(modelSelection, "reasoningEffort") ??
         CODEX_GIT_TEXT_GENERATION_REASONING_EFFORT;
       const serviceTier = getCodexServiceTierOptionValue(modelSelection);
-      const spawnCommand = yield* resolveSpawnCommand(
-        codexConfig.binaryPath || "codex",
-        [
-          "exec",
-          "--ephemeral",
-          "--skip-git-repo-check",
-          "-s",
-          "read-only",
-          "--model",
-          modelSelection.model,
-          "--config",
-          `model_reasoning_effort="${reasoningEffort}"`,
-          ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
-          "--output-schema",
-          schemaPath,
-          "--output-last-message",
-          outputPath,
-          ...imagePaths.flatMap((imagePath) => ["--image", imagePath]),
-          "-",
-        ],
-        { env: resolvedEnvironment },
-      );
-      const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        env: {
-          ...resolvedEnvironment,
-          ...(codexConfig.homePath ? { CODEX_HOME: expandHomePath(codexConfig.homePath) } : {}),
-        },
-        cwd,
+      const runInWsl = shouldRunCodexInWsl(codexConfig, hostPlatform);
+      const codexSchemaPath = runInWsl ? toCodexWslPath(schemaPath) : schemaPath;
+      const codexOutputPath = runInWsl ? toCodexWslPath(outputPath) : outputPath;
+      const codexImagePaths = runInWsl ? imagePaths.map(toCodexWslPath) : imagePaths;
+      const codexArgs = [
+        "exec",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "-s",
+        "read-only",
+        "--model",
+        modelSelection.model,
+        "--config",
+        `model_reasoning_effort="${reasoningEffort}"`,
+        ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
+        "--output-schema",
+        codexSchemaPath,
+        "--output-last-message",
+        codexOutputPath,
+        ...codexImagePaths.flatMap((imagePath) => ["--image", imagePath]),
+        "-",
+      ];
+      const commandEnvironment = {
+        ...resolvedEnvironment,
+        ...(codexConfig.homePath ? { CODEX_HOME: expandHomePath(codexConfig.homePath) } : {}),
+      };
+      const spawnCommand: CodexSpawnInput = runInWsl
+        ? makeCodexWslSpawnInput({
+            binaryPath: codexConfig.binaryPath || "codex",
+            args: codexArgs,
+            cwd,
+            env: commandEnvironment,
+            ...(codexConfig.homePath ? { homePath: codexConfig.homePath } : {}),
+          })
+        : yield* resolveSpawnCommand(codexConfig.binaryPath || "codex", codexArgs, {
+            env: resolvedEnvironment,
+          });
+      const commandOptions = {
+        env: spawnCommand.env ?? commandEnvironment,
+        cwd: spawnCommand.cwd ?? cwd,
+        ...(spawnCommand.extendEnv === undefined ? {} : { extendEnv: spawnCommand.extendEnv }),
         shell: spawnCommand.shell,
         stdin: {
           stream: Stream.encodeText(Stream.make(prompt)),
         },
-      });
+      } satisfies ChildProcess.CommandOptions;
+      const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, commandOptions);
 
       const child = yield* commandSpawner
         .spawn(command)

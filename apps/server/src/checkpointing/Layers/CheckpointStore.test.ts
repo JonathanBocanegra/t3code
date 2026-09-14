@@ -95,6 +95,38 @@ function buildLargeText(lineCount = 5_000): string {
 }
 
 it.layer(TestLayer)("CheckpointStoreLive", (it) => {
+  it.effect("treats non-repository checkpoint maintenance as unavailable without failing", () =>
+    Effect.gen(function* () {
+      const tmp = yield* makeTmpDir();
+      const checkpointStore = yield* CheckpointStore;
+      const threadId = ThreadId.make("thread-checkpoint-store-non-repo");
+      const fromCheckpointRef = checkpointRefForThreadTurn(threadId, 0);
+      const toCheckpointRef = checkpointRefForThreadTurn(threadId, 1);
+
+      const hasCheckpoint = yield* checkpointStore.hasCheckpointRef({
+        cwd: tmp,
+        checkpointRef: fromCheckpointRef,
+      });
+      yield* checkpointStore.captureCheckpoint({
+        cwd: tmp,
+        checkpointRef: fromCheckpointRef,
+      });
+      const diff = yield* checkpointStore.diffCheckpoints({
+        cwd: tmp,
+        fromCheckpointRef,
+        toCheckpointRef,
+        ignoreWhitespace: false,
+      });
+      yield* checkpointStore.deleteCheckpointRefs({
+        cwd: tmp,
+        checkpointRefs: [fromCheckpointRef, toCheckpointRef],
+      });
+
+      expect(hasCheckpoint).toBe(false);
+      expect(diff).toBe("");
+    }),
+  );
+
   describe("diffCheckpoints", () => {
     it.effect("returns full oversized checkpoint diffs without truncation", () =>
       Effect.gen(function* () {

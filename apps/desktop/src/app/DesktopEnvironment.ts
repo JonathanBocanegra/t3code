@@ -65,6 +65,7 @@ export interface DesktopEnvironmentShape {
   readonly branding: DesktopAppBranding;
   readonly displayName: string;
   readonly appUserModelId: string;
+  readonly protocolScheme: string;
   readonly linuxDesktopEntryName: string;
   readonly linuxWmClass: string;
   readonly userDataDirName: string;
@@ -83,6 +84,29 @@ export class DesktopEnvironment extends Context.Service<
 
 const APP_BASE_NAME = "T3 Code";
 
+interface DesktopDistributionBuildConfig {
+  readonly productName?: string;
+  readonly appId?: string;
+  readonly protocolScheme?: string;
+  readonly userDataDirName?: string;
+  readonly legacyUserDataDirName?: string;
+  readonly linuxDesktopEntryName?: string;
+  readonly linuxWmClass?: string;
+}
+
+declare const __T3CODE_DESKTOP_DISTRIBUTION__: DesktopDistributionBuildConfig | undefined;
+
+const desktopDistributionBuildConfig =
+  typeof __T3CODE_DESKTOP_DISTRIBUTION__ === "object" && __T3CODE_DESKTOP_DISTRIBUTION__ !== null
+    ? __T3CODE_DESKTOP_DISTRIBUTION__
+    : {};
+
+function configuredString(value: string | undefined): Option.Option<string> {
+  return typeof value === "string" && value.trim().length > 0
+    ? Option.some(value.trim())
+    : Option.none();
+}
+
 function resolveDesktopAppStageLabel(input: {
   readonly isDevelopment: boolean;
   readonly appVersion: string;
@@ -99,6 +123,15 @@ function resolveDesktopAppBranding(input: {
   readonly appVersion: string;
 }): DesktopAppBranding {
   const stageLabel = resolveDesktopAppStageLabel(input);
+  const configuredDisplayName = configuredString(desktopDistributionBuildConfig.productName);
+  if (Option.isSome(configuredDisplayName) && !input.isDevelopment) {
+    return {
+      baseName: configuredDisplayName.value,
+      stageLabel,
+      displayName: configuredDisplayName.value,
+    };
+  }
+
   return {
     baseName: APP_BASE_NAME,
     stageLabel,
@@ -161,8 +194,18 @@ const makeDesktopEnvironment = Effect.fn("desktop.environment.make")(function* (
   });
   const displayName = branding.displayName;
   const stateDir = path.join(baseDir, isDevelopment ? "dev" : "userdata");
-  const userDataDirName = isDevelopment ? "t3code-dev" : "t3code";
-  const legacyUserDataDirName = isDevelopment ? "T3 Code (Dev)" : "T3 Code (Alpha)";
+  const userDataDirName = isDevelopment
+    ? "t3code-dev"
+    : Option.getOrElse(
+        configuredString(desktopDistributionBuildConfig.userDataDirName),
+        () => "t3code",
+      );
+  const legacyUserDataDirName = isDevelopment
+    ? "T3 Code (Dev)"
+    : Option.getOrElse(
+        configuredString(desktopDistributionBuildConfig.legacyUserDataDirName),
+        () => "T3 Code (Alpha)",
+      );
   const resourcesPath = input.resourcesPath;
 
   return DesktopEnvironment.of({
@@ -202,10 +245,31 @@ const makeDesktopEnvironment = Effect.fn("desktop.environment.make")(function* (
     branding,
     displayName,
     appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
-      isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
+      isDevelopment
+        ? "com.t3tools.t3code.dev"
+        : Option.getOrElse(
+            configuredString(desktopDistributionBuildConfig.appId),
+            () => "com.t3tools.t3code",
+          ),
     ),
-    linuxDesktopEntryName: isDevelopment ? "t3code-dev.desktop" : "t3code.desktop",
-    linuxWmClass: isDevelopment ? "t3code-dev" : "t3code",
+    protocolScheme: isDevelopment
+      ? "t3code-dev"
+      : Option.getOrElse(
+          configuredString(desktopDistributionBuildConfig.protocolScheme),
+          () => "t3code",
+        ),
+    linuxDesktopEntryName: isDevelopment
+      ? "t3code-dev.desktop"
+      : Option.getOrElse(
+          configuredString(desktopDistributionBuildConfig.linuxDesktopEntryName),
+          () => "t3code.desktop",
+        ),
+    linuxWmClass: isDevelopment
+      ? "t3code-dev"
+      : Option.getOrElse(
+          configuredString(desktopDistributionBuildConfig.linuxWmClass),
+          () => "t3code",
+        ),
     userDataDirName,
     legacyUserDataDirName,
     defaultDesktopSettings: resolveDefaultDesktopSettings(input.appVersion),

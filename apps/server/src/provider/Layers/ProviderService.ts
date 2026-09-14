@@ -24,6 +24,8 @@ import {
   type ProviderRuntimeEvent,
   type ProviderSession,
 } from "@t3tools/contracts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { normalizeWslUncPathForHost } from "@t3tools/shared/wslPaths";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -59,6 +61,10 @@ import { AnalyticsService } from "../../telemetry/Services/AnalyticsService.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 const isModelSelection = Schema.is(ModelSelection);
+
+function normalizeProviderCwd(cwd: string, platform: NodeJS.Platform): string {
+  return normalizeWslUncPathForHost(cwd, platform);
+}
 
 /**
  * Hook for tests that want to override the canonical event logger pulled
@@ -121,6 +127,7 @@ function toRuntimeStatus(session: ProviderSession): "starting" | "running" | "st
 
 function toRuntimePayloadFromSession(
   session: ProviderSession,
+  platform: NodeJS.Platform,
   extra?: {
     readonly modelSelection?: unknown;
     readonly lastRuntimeEvent?: string;
@@ -128,7 +135,7 @@ function toRuntimePayloadFromSession(
   },
 ): Record<string, unknown> {
   return {
-    cwd: session.cwd ?? null,
+    cwd: session.cwd ? normalizeProviderCwd(session.cwd, platform) : null,
     model: session.model ?? null,
     activeTurnId: session.activeTurnId ?? null,
     lastError: session.lastError ?? null,
@@ -152,6 +159,7 @@ function readPersistedModelSelection(
 
 function readPersistedCwd(
   runtimePayload: ProviderRuntimeBinding["runtimePayload"],
+  platform: NodeJS.Platform,
 ): string | undefined {
   if (!runtimePayload || typeof runtimePayload !== "object" || Array.isArray(runtimePayload)) {
     return undefined;
@@ -159,7 +167,7 @@ function readPersistedCwd(
   const rawCwd = "cwd" in runtimePayload ? runtimePayload.cwd : undefined;
   if (typeof rawCwd !== "string") return undefined;
   const trimmed = rawCwd.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  return trimmed.length > 0 ? normalizeProviderCwd(trimmed, platform) : undefined;
 }
 
 const dieOnMissingBindingInstanceId = (
@@ -212,6 +220,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
 
   const registry = yield* ProviderAdapterRegistry;
   const directory = yield* ProviderSessionDirectory;
+  const hostPlatform = yield* HostProcessPlatform;
   const runtimeEventPubSub = yield* PubSub.unbounded<ProviderRuntimeEvent>();
   const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
   const prepareMcpSession = (threadId: ThreadId, providerInstanceId: ProviderInstanceId) =>
@@ -277,7 +286,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         runtimeMode: session.runtimeMode,
         status: toRuntimeStatus(session),
         ...(session.resumeCursor !== undefined ? { resumeCursor: session.resumeCursor } : {}),
-        runtimePayload: toRuntimePayloadFromSession(session, extra),
+        runtimePayload: toRuntimePayloadFromSession(session, hostPlatform, extra),
       });
     });
 
@@ -394,7 +403,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         );
       }
 
-      const persistedCwd = readPersistedCwd(input.binding.runtimePayload);
+      const persistedCwd = readPersistedCwd(input.binding.runtimePayload, hostPlatform);
       const persistedModelSelection = readPersistedModelSelection(input.binding.runtimePayload);
 
       yield* prepareMcpSession(input.binding.threadId, bindingInstanceId);
@@ -565,11 +574,15 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           (persistedBinding?.providerInstanceId === resolvedInstanceId
             ? persistedBinding.resumeCursor
             : undefined);
-        const effectiveCwd =
+        const rawEffectiveCwd =
           input.cwd ??
           (persistedBinding?.providerInstanceId === resolvedInstanceId
-            ? readPersistedCwd(persistedBinding.runtimePayload)
+            ? readPersistedCwd(persistedBinding.runtimePayload, hostPlatform)
             : undefined);
+        const effectiveCwd =
+          rawEffectiveCwd !== undefined
+            ? normalizeProviderCwd(rawEffectiveCwd, hostPlatform)
+            : undefined;
         yield* Effect.annotateCurrentSpan({
           "provider.kind": resolvedProvider,
           "provider.resume_cursor.source":

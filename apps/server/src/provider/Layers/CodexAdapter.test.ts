@@ -19,6 +19,7 @@ import {
   TurnId,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, vi } from "@effect/vitest";
 
@@ -281,10 +282,32 @@ validationLayer("CodexAdapterLive validation", (it) => {
         cwd: process.cwd(),
         model: "gpt-5.3-codex",
         providerInstanceId: ProviderInstanceId.make("codex"),
+        runInWsl: false,
         serviceTier: "priority",
         threadId: asThreadId("thread-1"),
         runtimeMode: "full-access",
       });
+    }),
+  );
+
+  it.effect("normalizes WSL UNC cwd before starting a session on Linux", () =>
+    Effect.gen(function* () {
+      validationRuntimeFactory.factory.mockClear();
+      const adapter = yield* CodexAdapter;
+      const cwd = "\\\\wsl.localhost\\Ubuntu\\home\\ada\\repo";
+      const platform = yield* HostProcessPlatform;
+
+      yield* adapter.startSession({
+        provider: ProviderDriverKind.make("codex"),
+        threadId: asThreadId("thread-wsl-cwd"),
+        cwd,
+        runtimeMode: "full-access",
+      });
+
+      assert.equal(
+        validationRuntimeFactory.factory.mock.calls[0]?.[0].cwd,
+        platform === "linux" ? "/home/ada/repo" : cwd,
+      );
     }),
   );
 });

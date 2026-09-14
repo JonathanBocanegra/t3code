@@ -352,6 +352,16 @@ effectIt.layer(NodeServices.layer)("isCommandAvailable", (it) => {
       ).toBe(false);
     }),
   );
+
+  it.effect("returns false when an explicit executable path is missing", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* isCommandAvailable("/definitely/not/installed", {
+          env: { PATH: "/usr/bin" },
+        }).pipe(Effect.provideService(HostProcessPlatform, "linux")),
+      ).toBe(false);
+    }),
+  );
 });
 
 effectIt.layer(NodeServices.layer)("resolveCommandPath", (it) => {

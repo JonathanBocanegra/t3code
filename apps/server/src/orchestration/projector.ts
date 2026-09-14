@@ -5,6 +5,8 @@ import {
   OrchestrationSession,
   OrchestrationThread,
 } from "@t3tools/contracts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { normalizeWslUncPathForHost } from "@t3tools/shared/wslPaths";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -31,6 +33,14 @@ import {
 type ThreadPatch = Partial<Omit<OrchestrationThread, "id" | "projectId">>;
 const MAX_THREAD_MESSAGES = 2_000;
 const MAX_THREAD_CHECKPOINTS = 500;
+
+function normalizeHostPath(input: string, platform: NodeJS.Platform): string {
+  return normalizeWslUncPathForHost(input, platform);
+}
+
+function normalizeNullableHostPath(input: string | null, platform: NodeJS.Platform): string | null {
+  return input === null ? null : normalizeHostPath(input, platform);
+}
 
 function checkpointStatusToLatestTurnState(status: "ready" | "missing" | "error") {
   if (status === "error") return "error" as const;
@@ -199,34 +209,46 @@ export function projectEvent(
 
   switch (event.type) {
     case "project.created":
-      return decodeForEvent(ProjectCreatedPayload, event.payload, event.type, "payload").pipe(
-        Effect.map((payload) => {
-          const existing = nextBase.projects.find((entry) => entry.id === payload.projectId);
-          const nextProject = {
-            id: payload.projectId,
-            title: payload.title,
-            workspaceRoot: payload.workspaceRoot,
-            defaultModelSelection: payload.defaultModelSelection,
-            scripts: payload.scripts,
-            createdAt: payload.createdAt,
-            updatedAt: payload.updatedAt,
-            deletedAt: null,
-          };
+      return Effect.gen(function* () {
+        const payload = yield* decodeForEvent(
+          ProjectCreatedPayload,
+          event.payload,
+          event.type,
+          "payload",
+        );
+        const platform = yield* HostProcessPlatform;
+        const existing = nextBase.projects.find((entry) => entry.id === payload.projectId);
+        const nextProject = {
+          id: payload.projectId,
+          title: payload.title,
+          workspaceRoot: normalizeHostPath(payload.workspaceRoot, platform),
+          defaultModelSelection: payload.defaultModelSelection,
+          scripts: payload.scripts,
+          createdAt: payload.createdAt,
+          updatedAt: payload.updatedAt,
+          deletedAt: null,
+        };
 
-          return {
-            ...nextBase,
-            projects: existing
-              ? nextBase.projects.map((entry) =>
-                  entry.id === payload.projectId ? nextProject : entry,
-                )
-              : [...nextBase.projects, nextProject],
-          };
-        }),
-      );
+        return {
+          ...nextBase,
+          projects: existing
+            ? nextBase.projects.map((entry) =>
+                entry.id === payload.projectId ? nextProject : entry,
+              )
+            : [...nextBase.projects, nextProject],
+        };
+      });
 
     case "project.meta-updated":
-      return decodeForEvent(ProjectMetaUpdatedPayload, event.payload, event.type, "payload").pipe(
-        Effect.map((payload) => ({
+      return Effect.gen(function* () {
+        const payload = yield* decodeForEvent(
+          ProjectMetaUpdatedPayload,
+          event.payload,
+          event.type,
+          "payload",
+        );
+        const platform = yield* HostProcessPlatform;
+        return {
           ...nextBase,
           projects: nextBase.projects.map((project) =>
             project.id === payload.projectId
@@ -234,7 +256,7 @@ export function projectEvent(
                   ...project,
                   ...(payload.title !== undefined ? { title: payload.title } : {}),
                   ...(payload.workspaceRoot !== undefined
-                    ? { workspaceRoot: payload.workspaceRoot }
+                    ? { workspaceRoot: normalizeHostPath(payload.workspaceRoot, platform) }
                     : {}),
                   ...(payload.defaultModelSelection !== undefined
                     ? { defaultModelSelection: payload.defaultModelSelection }
@@ -244,8 +266,8 @@ export function projectEvent(
                 }
               : project,
           ),
-        })),
-      );
+        };
+      });
 
     case "project.deleted":
       return decodeForEvent(ProjectDeletedPayload, event.payload, event.type, "payload").pipe(
@@ -271,6 +293,7 @@ export function projectEvent(
           event.type,
           "payload",
         );
+        const platform = yield* HostProcessPlatform;
         const thread: OrchestrationThread = yield* decodeForEvent(
           OrchestrationThread,
           {
@@ -281,7 +304,7 @@ export function projectEvent(
             runtimeMode: payload.runtimeMode,
             interactionMode: payload.interactionMode,
             branch: payload.branch,
-            worktreePath: payload.worktreePath,
+            worktreePath: normalizeNullableHostPath(payload.worktreePath, platform),
             latestTurn: null,
             createdAt: payload.createdAt,
             updatedAt: payload.updatedAt,
@@ -338,8 +361,15 @@ export function projectEvent(
       );
 
     case "thread.meta-updated":
-      return decodeForEvent(ThreadMetaUpdatedPayload, event.payload, event.type, "payload").pipe(
-        Effect.map((payload) => ({
+      return Effect.gen(function* () {
+        const payload = yield* decodeForEvent(
+          ThreadMetaUpdatedPayload,
+          event.payload,
+          event.type,
+          "payload",
+        );
+        const platform = yield* HostProcessPlatform;
+        return {
           ...nextBase,
           threads: updateThread(nextBase.threads, payload.threadId, {
             ...(payload.title !== undefined ? { title: payload.title } : {}),
@@ -347,11 +377,13 @@ export function projectEvent(
               ? { modelSelection: payload.modelSelection }
               : {}),
             ...(payload.branch !== undefined ? { branch: payload.branch } : {}),
-            ...(payload.worktreePath !== undefined ? { worktreePath: payload.worktreePath } : {}),
+            ...(payload.worktreePath !== undefined
+              ? { worktreePath: normalizeNullableHostPath(payload.worktreePath, platform) }
+              : {}),
             updatedAt: payload.updatedAt,
           }),
-        })),
-      );
+        };
+      });
 
     case "thread.runtime-mode-set":
       return decodeForEvent(ThreadRuntimeModeSetPayload, event.payload, event.type, "payload").pipe(

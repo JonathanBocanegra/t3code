@@ -9,6 +9,7 @@ import * as Crypto from "effect/Crypto";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
+import * as ElectronShell from "../electron/ElectronShell.ts";
 import { installDesktopIpcHandlers } from "../ipc/DesktopIpcHandlers.ts";
 import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopCloudAuth from "./DesktopCloudAuth.ts";
@@ -104,11 +105,13 @@ const handleFatalStartupError = Effect.fn("desktop.startup.handleFatalStartupErr
   | DesktopState.DesktopState
   | ElectronApp.ElectronApp
   | ElectronDialog.ElectronDialog
+  | ElectronShell.ElectronShell
 > {
   const shutdown = yield* DesktopLifecycle.DesktopShutdown;
   const state = yield* DesktopState.DesktopState;
   const electronApp = yield* ElectronApp.ElectronApp;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
+  const electronShell = yield* ElectronShell.ElectronShell;
   const message = error instanceof Error ? error.message : String(error);
   const detail =
     error instanceof Error && typeof error.stack === "string" ? `\n${error.stack}` : "";
@@ -119,10 +122,19 @@ const handleFatalStartupError = Effect.fn("desktop.startup.handleFatalStartupErr
   });
   const wasQuitting = yield* Ref.getAndSet(state.quitting, true);
   if (!wasQuitting) {
-    yield* electronDialog.showErrorBox(
-      "T3 Code failed to start",
-      `Stage: ${stage}\n${message}${detail}`,
-    );
+    const content = `Stage: ${stage}\n${message}${detail}`;
+    const result = yield* electronDialog.showMessageBox({
+      type: "error",
+      buttons: ["Copy Error", "Close"],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+      message: "T3 Code failed to start",
+      detail: content,
+    });
+    if (result.response === 0) {
+      yield* electronShell.copyText(content);
+    }
   }
   yield* shutdown.request;
   yield* electronApp.quit;

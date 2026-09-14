@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -25,7 +26,34 @@ const makeEnvironmentAuthPolicyLayer = (overrides?: Partial<ServerConfigShape>) 
     ),
   );
 
+const unsafeNoAuthConfigProviderLayer = ConfigProvider.layer(
+  ConfigProvider.fromEnv({
+    env: {
+      T3CODE_UNSAFE_NO_AUTH: "true",
+    },
+  }),
+);
+
 it.layer(NodeServices.layer)("EnvironmentAuthPolicy.layer", (it) => {
+  it.effect("uses unsafe-no-auth policy when explicitly enabled", () =>
+    Effect.gen(function* () {
+      const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
+      const descriptor = yield* policy.getDescriptor();
+
+      expect(descriptor.policy).toBe("unsafe-no-auth");
+      expect(descriptor.bootstrapMethods).toEqual([]);
+      expect(descriptor.sessionMethods).toEqual([
+        "browser-session-cookie",
+        "bearer-access-token",
+        "dpop-access-token",
+      ]);
+    }).pipe(
+      Effect.provide(
+        makeEnvironmentAuthPolicyLayer().pipe(Layer.provideMerge(unsafeNoAuthConfigProviderLayer)),
+      ),
+    ),
+  );
+
   it.effect("uses desktop-managed-local policy for desktop mode", () =>
     Effect.gen(function* () {
       const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;

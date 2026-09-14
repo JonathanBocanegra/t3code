@@ -12,6 +12,7 @@ import {
 import { makeKeyedCoalescingWorker } from "@t3tools/shared/KeyedCoalescingWorker";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
+import { parseWslUncPath } from "@t3tools/shared/wslPaths";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Encoding from "effect/Encoding";
@@ -94,8 +95,9 @@ interface TerminalSubprocessInspector {
 }
 
 interface ShellCandidate {
-  shell: string;
-  args?: string[];
+  readonly shell: string;
+  readonly args?: string[];
+  readonly cwd?: string;
 }
 
 interface TerminalStartInput {
@@ -389,6 +391,26 @@ function windowsCmdPath(env: NodeJS.ProcessEnv): string {
   return joinWindowsPath(windowsSystemRoot(env), "System32", "cmd.exe");
 }
 
+function windowsWslPath(env: NodeJS.ProcessEnv): string {
+  return joinWindowsPath(windowsSystemRoot(env), "System32", "wsl.exe");
+}
+
+function wslShellCandidateFromCwd(
+  cwd: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): ShellCandidate | null {
+  if (platform !== "win32") return null;
+  const wslPath = parseWslUncPath(cwd);
+  if (!wslPath) return null;
+
+  return {
+    shell: windowsWslPath(env),
+    args: ["--distribution", wslPath.distroName, "--cd", wslPath.linuxPath],
+    cwd: windowsSystemRoot(env),
+  };
+}
+
 function formatShellCandidate(candidate: ShellCandidate): string {
   if (!candidate.args || candidate.args.length === 0) return candidate.shell;
   return `${candidate.shell} ${candidate.args.join(" ")}`;
@@ -411,6 +433,7 @@ function resolveShellCandidates(
   shellResolver: () => string,
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
+  cwd: string,
 ): ShellCandidate[] {
   const requested = shellCandidateFromCommand(
     normalizeShellCommand(shellResolver(), platform),
@@ -418,6 +441,11 @@ function resolveShellCandidates(
   );
 
   if (platform === "win32") {
+    const wslCandidate = wslShellCandidateFromCwd(cwd, platform, env);
+    if (wslCandidate) {
+      return [wslCandidate];
+    }
+
     return uniqueShellCandidates([
       requested,
       shellCandidateFromCommand("pwsh.exe", platform),
@@ -1646,7 +1674,7 @@ export const makeTerminalManagerWithOptions = Effect.fn("makeTerminalManagerWith
         options.ptyAdapter.spawn({
           shell: candidate.shell,
           ...(candidate.args ? { args: candidate.args } : {}),
-          cwd: session.cwd,
+          cwd: candidate.cwd ?? session.cwd,
           cols: session.cols,
           rows: session.rows,
           env: spawnEnv,
@@ -1706,7 +1734,12 @@ export const makeTerminalManagerWithOptions = Effect.fn("makeTerminalManagerWith
         increment(terminalSessionsTotal, { lifecycle: eventType }).pipe(
           Effect.andThen(
             Effect.gen(function* () {
-              const shellCandidates = resolveShellCandidates(shellResolver, platform, baseEnv);
+              const shellCandidates = resolveShellCandidates(
+                shellResolver,
+                platform,
+                baseEnv,
+                session.cwd,
+              );
               const terminalEnv = createTerminalSpawnEnv(baseEnv, session.runtimeEnv);
               const spawnResult = yield* trySpawn(shellCandidates, terminalEnv, session);
               ptyProcess = spawnResult.process;

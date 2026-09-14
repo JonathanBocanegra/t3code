@@ -193,6 +193,14 @@ type BootstrapExchangeResult = {
 const AUTHORIZATION_PREFIX = "Bearer ";
 const DPOP_AUTHORIZATION_PREFIX = "DPoP ";
 const WEBSOCKET_TICKET_QUERY_PARAM = "wsTicket";
+const UNSAFE_NO_AUTH_SESSION_ID = "unsafe-no-auth-session" as AuthSessionId;
+
+const makeUnsafeNoAuthSession = (): AuthenticatedSession => ({
+  sessionId: UNSAFE_NO_AUTH_SESSION_ID,
+  subject: "unsafe-no-auth",
+  method: "bearer-access-token",
+  scopes: AuthAdministrativeScopes,
+});
 
 const bySessionPriority = (left: AuthClientSession, right: AuthClientSession) => {
   const leftCanManage = left.scopes.includes(AuthAccessWriteScope);
@@ -296,6 +304,10 @@ export const make = Effect.fn("makeEnvironmentAuth")(function* () {
     );
 
   const authenticateRequest = (request: HttpServerRequest.HttpServerRequest) => {
+    if (descriptor.policy === "unsafe-no-auth") {
+      return Effect.succeed(makeUnsafeNoAuthSession());
+    }
+
     const cookieToken = request.cookies[sessions.cookieName];
     const bearerToken = parseBearerToken(request);
     const dpopToken = parseDpopToken(request);
@@ -338,7 +350,10 @@ export const make = Effect.fn("makeEnvironmentAuth")(function* () {
   };
 
   const getSessionState: EnvironmentAuthShape["getSessionState"] = (request) =>
-    authenticateRequest(request).pipe(
+    (descriptor.policy === "unsafe-no-auth"
+      ? Effect.succeed(makeUnsafeNoAuthSession())
+      : authenticateRequest(request)
+    ).pipe(
       Effect.map(
         (session) =>
           ({
@@ -362,43 +377,58 @@ export const make = Effect.fn("makeEnvironmentAuth")(function* () {
     credential,
     requestMetadata,
   ) =>
-    bootstrapCredentials.consume(credential).pipe(
-      Effect.mapError(toBootstrapExchangeError),
-      Effect.flatMap((grant) =>
-        sessions
-          .issue({
-            method: "browser-session-cookie",
-            subject: grant.subject,
-            scopes: grant.scopes,
-            client: {
-              ...requestMetadata,
-              ...(grant.label ? { label: grant.label } : {}),
-            },
-          })
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ServerAuthInternalError({
-                  message: "Failed to issue authenticated session.",
-                  cause,
-                }),
-            ),
+    descriptor.policy === "unsafe-no-auth"
+      ? DateTime.now.pipe(
+          Effect.map(
+            (now) =>
+              ({
+                response: {
+                  authenticated: true,
+                  scopes: AuthAdministrativeScopes,
+                  sessionMethod: "bearer-access-token",
+                  expiresAt: DateTime.toUtc(DateTime.add(now, { days: 365 })),
+                },
+                sessionToken: "",
+              }) satisfies BootstrapExchangeResult,
           ),
-      ),
-      Effect.map(
-        (session) =>
-          ({
-            response: {
-              authenticated: true,
-              scopes: session.scopes,
-              sessionMethod: session.method,
-              expiresAt: DateTime.toUtc(session.expiresAt),
-            } satisfies AuthBrowserSessionResult,
-            sessionToken: session.token,
-          }) satisfies BootstrapExchangeResult,
-      ),
-      Effect.withSpan("EnvironmentAuth.createBrowserSession"),
-    );
+        )
+      : bootstrapCredentials.consume(credential).pipe(
+          Effect.mapError(toBootstrapExchangeError),
+          Effect.flatMap((grant) =>
+            sessions
+              .issue({
+                method: "browser-session-cookie",
+                subject: grant.subject,
+                scopes: grant.scopes,
+                client: {
+                  ...requestMetadata,
+                  ...(grant.label ? { label: grant.label } : {}),
+                },
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ServerAuthInternalError({
+                      message: "Failed to issue authenticated session.",
+                      cause,
+                    }),
+                ),
+              ),
+          ),
+          Effect.map(
+            (session) =>
+              ({
+                response: {
+                  authenticated: true,
+                  scopes: session.scopes,
+                  sessionMethod: session.method,
+                  expiresAt: DateTime.toUtc(session.expiresAt),
+                } satisfies AuthBrowserSessionResult,
+                sessionToken: session.token,
+              }) satisfies BootstrapExchangeResult,
+          ),
+          Effect.withSpan("EnvironmentAuth.createBrowserSession"),
+        );
 
   const exchangeBootstrapCredentialForAccessToken: EnvironmentAuthShape["exchangeBootstrapCredentialForAccessToken"] =
     (credential, requestedScopes, requestMetadata, input) =>
@@ -665,6 +695,10 @@ export const make = Effect.fn("makeEnvironmentAuth")(function* () {
 
   const authenticateWebSocketUpgrade: EnvironmentAuthShape["authenticateWebSocketUpgrade"] =
     Effect.fn("EnvironmentAuth.authenticateWebSocketUpgrade")(function* (request) {
+      if (descriptor.policy === "unsafe-no-auth") {
+        return yield* Effect.succeed(makeUnsafeNoAuthSession());
+      }
+
       const requestUrl = HttpServerRequest.toURL(request);
       if (Option.isSome(requestUrl)) {
         const websocketTicket = requestUrl.value.searchParams.get(WEBSOCKET_TICKET_QUERY_PARAM);

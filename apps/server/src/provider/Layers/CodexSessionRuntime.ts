@@ -16,6 +16,7 @@ import {
   ThreadId,
   TurnId,
 } from "@t3tools/contracts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { normalizeModelSlug } from "@t3tools/shared/model";
 import * as Crypto from "effect/Crypto";
@@ -39,6 +40,12 @@ import * as EffectCodexSchema from "effect-codex-app-server/schema";
 import { buildCodexInitializeParams } from "./CodexProvider.ts";
 import { expandHomePath } from "../../pathExpansion.ts";
 import {
+  makeCodexWslSpawnInput,
+  shouldRunCodexInWsl,
+  toCodexWslPath,
+  type CodexSpawnInput,
+} from "../Drivers/CodexWsl.ts";
+import {
   CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS,
   CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS,
 } from "../CodexDeveloperInstructions.ts";
@@ -55,7 +62,10 @@ const BENIGN_ERROR_LOG_SNIPPETS = [
   "state db record_discrepancy: find_thread_path_by_id_str_in_subdir, falling_back",
 ];
 const CODEX_APP_SERVER_FORCE_KILL_AFTER = "2 seconds" as const;
+const CODEX_STDERR_TAIL_MAX_CHARS = 16 * 1024;
 const RECOVERABLE_THREAD_RESUME_ERROR_SNIPPETS = [
+  "no rollout found",
+  "missing rollout",
   "not found",
   "missing thread",
   "no such thread",
@@ -102,6 +112,7 @@ export interface CodexSessionRuntimeOptions {
   readonly providerInstanceId?: ProviderInstanceId;
   readonly binaryPath: string;
   readonly homePath?: string;
+  readonly runInWsl?: boolean;
   readonly environment?: NodeJS.ProcessEnv;
   readonly cwd: string;
   readonly runtimeMode: RuntimeMode;
@@ -414,6 +425,31 @@ function classifyCodexStderrLine(rawLine: string): { readonly message: string } 
   return { message: line };
 }
 
+function appendLimitedTail(current: string, chunk: string): string {
+  const next = current + chunk;
+  return next.length <= CODEX_STDERR_TAIL_MAX_CHARS
+    ? next
+    : next.slice(next.length - CODEX_STDERR_TAIL_MAX_CHARS);
+}
+
+function appendRecentStderrDetail(message: string, stderrTail: string): string {
+  const trimmed = stderrTail.trim();
+  return trimmed.length === 0 ? message : `${message}\nRecent stderr:\n${trimmed}`;
+}
+
+function enrichCodexErrorWithStderr(
+  error: CodexErrors.CodexAppServerError,
+  stderrTail: string,
+): CodexErrors.CodexAppServerError {
+  const detail = appendRecentStderrDetail(error.message, stderrTail);
+  return detail === error.message
+    ? error
+    : new CodexErrors.CodexAppServerTransportError({
+        detail,
+        cause: error,
+      });
+}
+
 export function isRecoverableThreadResumeError(error: unknown): boolean {
   const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
   if (!message.includes("thread")) {
@@ -709,6 +745,7 @@ export const makeCodexSessionRuntime = (
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const runtimeScope = yield* Scope.Scope;
     const crypto = yield* Crypto.Crypto;
+    const hostPlatform = yield* HostProcessPlatform;
     const events = yield* Queue.unbounded<ProviderEvent>();
     const pendingApprovalsRef = yield* Ref.make(new Map<ApprovalRequestId, PendingApproval>());
     const approvalCorrelationsRef = yield* Ref.make(new Map<string, ApprovalCorrelation>());
@@ -725,21 +762,30 @@ export const makeCodexSessionRuntime = (
       ...(resolvedHomePath ? { CODEX_HOME: resolvedHomePath } : {}),
     };
     const extendEnv = options.environment === undefined;
-    const spawnCommand = yield* resolveSpawnCommand(
-      options.binaryPath,
-      ["app-server", ...(options.appServerArgs ?? [])],
-      { env, extendEnv },
-    );
-    const child = yield* spawner
-      .spawn(
-        ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+    const runInWsl = shouldRunCodexInWsl({ runInWsl: options.runInWsl ?? false }, hostPlatform);
+    const codexCwd = runInWsl ? toCodexWslPath(options.cwd) : options.cwd;
+    const spawnCommand: CodexSpawnInput = runInWsl
+      ? makeCodexWslSpawnInput({
+          binaryPath: options.binaryPath,
+          args: ["app-server", ...(options.appServerArgs ?? [])],
           cwd: options.cwd,
           env,
-          extendEnv,
-          forceKillAfter: CODEX_APP_SERVER_FORCE_KILL_AFTER,
-          shell: spawnCommand.shell,
-        }),
-      )
+          ...(options.homePath ? { homePath: options.homePath } : {}),
+        })
+      : yield* resolveSpawnCommand(
+          options.binaryPath,
+          ["app-server", ...(options.appServerArgs ?? [])],
+          { env, extendEnv },
+        );
+    const commandOptions = {
+      cwd: spawnCommand.cwd ?? options.cwd,
+      env: spawnCommand.env ?? env,
+      extendEnv: spawnCommand.extendEnv ?? extendEnv,
+      forceKillAfter: CODEX_APP_SERVER_FORCE_KILL_AFTER,
+      shell: spawnCommand.shell,
+    } satisfies ChildProcess.CommandOptions;
+    const child = yield* spawner
+      .spawn(ChildProcess.make(spawnCommand.command, spawnCommand.args, commandOptions))
       .pipe(
         Effect.provideService(Scope.Scope, runtimeScope),
         Effect.mapError(
@@ -751,7 +797,7 @@ export const makeCodexSessionRuntime = (
         ),
       );
 
-    const clientContext = yield* CodexClient.layerChildProcess(child).pipe(
+    const clientContext = yield* CodexClient.layerChildProcess(child, { drainStderr: false }).pipe(
       Layer.build,
       Effect.provideService(Scope.Scope, runtimeScope),
     );
@@ -776,7 +822,7 @@ export const makeCodexSessionRuntime = (
       ...(options.providerInstanceId ? { providerInstanceId: options.providerInstanceId } : {}),
       status: "connecting",
       runtimeMode: options.runtimeMode,
-      cwd: options.cwd,
+      cwd: codexCwd,
       ...(options.model ? { model: options.model } : {}),
       threadId: options.threadId,
       ...(options.resumeCursor !== undefined ? { resumeCursor: options.resumeCursor } : {}),
@@ -1141,31 +1187,36 @@ export const makeCodexSessionRuntime = (
     );
 
     const stderrRemainderRef = yield* Ref.make("");
+    const stderrTailRef = yield* Ref.make("");
     yield* child.stderr.pipe(
       Stream.decodeText(),
       Stream.runForEach((chunk) =>
-        Ref.modify(stderrRemainderRef, (current) => {
-          const combined = current + chunk;
-          const lines = combined.split("\n");
-          const remainder = lines.pop() ?? "";
-          return [lines.map((line) => line.replace(/\r$/, "")), remainder] as const;
-        }).pipe(
-          Effect.flatMap((lines) =>
-            Effect.forEach(
-              lines,
-              (line) => {
-                const classified = classifyCodexStderrLine(line);
-                if (!classified) {
-                  return Effect.void;
-                }
-                return emitEvent({
-                  kind: "notification",
-                  threadId: options.threadId,
-                  method: "process/stderr",
-                  message: classified.message,
-                });
-              },
-              { discard: true },
+        Ref.update(stderrTailRef, (current) => appendLimitedTail(current, chunk)).pipe(
+          Effect.andThen(
+            Ref.modify(stderrRemainderRef, (current) => {
+              const combined = current + chunk;
+              const lines = combined.split("\n");
+              const remainder = lines.pop() ?? "";
+              return [lines.map((line) => line.replace(/\r$/, "")), remainder] as const;
+            }).pipe(
+              Effect.flatMap((lines) =>
+                Effect.forEach(
+                  lines,
+                  (line) => {
+                    const classified = classifyCodexStderrLine(line);
+                    if (!classified) {
+                      return Effect.void;
+                    }
+                    return emitEvent({
+                      kind: "notification",
+                      threadId: options.threadId,
+                      method: "process/stderr",
+                      message: classified.message,
+                    });
+                  },
+                  { discard: true },
+                ),
+              ),
             ),
           ),
         ),
@@ -1181,16 +1232,22 @@ export const makeCodexSessionRuntime = (
               return Effect.void;
             }
             const nextStatus = exitCode === 0 ? "closed" : "error";
+            const exitMessage =
+              exitCode === 0
+                ? "Codex App Server exited."
+                : `Codex App Server exited with code ${exitCode}.`;
             return updateSession(sessionRef, {
               status: nextStatus,
               activeTurnId: undefined,
             }).pipe(
               Effect.andThen(
-                emitSessionEvent(
-                  "session/exited",
-                  exitCode === 0
-                    ? "Codex App Server exited."
-                    : `Codex App Server exited with code ${exitCode}.`,
+                Ref.get(stderrTailRef).pipe(
+                  Effect.flatMap((stderrTail) =>
+                    emitSessionEvent(
+                      "session/exited",
+                      appendRecentStderrDetail(exitMessage, stderrTail),
+                    ),
+                  ),
                 ),
               ),
             );
@@ -1200,22 +1257,37 @@ export const makeCodexSessionRuntime = (
       Effect.forkIn(runtimeScope),
     );
 
+    const withStderrDiagnostics = <A, R>(
+      effect: Effect.Effect<A, CodexErrors.CodexAppServerError, R>,
+    ) =>
+      effect.pipe(
+        Effect.catch((error: CodexErrors.CodexAppServerError) =>
+          Ref.get(stderrTailRef).pipe(
+            Effect.flatMap((stderrTail) =>
+              Effect.fail(enrichCodexErrorWithStderr(error, stderrTail)),
+            ),
+          ),
+        ),
+      );
+
     const start = Effect.fn("CodexSessionRuntime.start")(function* () {
       yield* emitSessionEvent("session/connecting", "Starting Codex App Server session.");
-      yield* client.request("initialize", buildCodexInitializeParams());
-      yield* client.notify("initialized", undefined);
+      yield* withStderrDiagnostics(client.request("initialize", buildCodexInitializeParams()));
+      yield* withStderrDiagnostics(client.notify("initialized", undefined));
 
       const requestedModel = normalizeCodexModelSlug(options.model);
 
-      const opened = yield* openCodexThread({
-        client,
-        threadId: options.threadId,
-        runtimeMode: options.runtimeMode,
-        cwd: options.cwd,
-        requestedModel,
-        serviceTier: options.serviceTier,
-        resumeThreadId: readResumeCursorThreadId(options.resumeCursor),
-      });
+      const opened = yield* withStderrDiagnostics(
+        openCodexThread({
+          client,
+          threadId: options.threadId,
+          runtimeMode: options.runtimeMode,
+          cwd: codexCwd,
+          requestedModel,
+          serviceTier: options.serviceTier,
+          resumeThreadId: readResumeCursorThreadId(options.resumeCursor),
+        }),
+      );
 
       const providerThreadId = opened.thread.id;
       const session = {

@@ -23,8 +23,14 @@ import type {
 } from "@t3tools/contracts";
 import { ServerSettingsError } from "@t3tools/contracts";
 
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import {
+  makeCodexWslSpawnInput,
+  shouldRunCodexInWsl,
+  type CodexSpawnInput,
+} from "../Drivers/CodexWsl.ts";
 import {
   AUTH_PROBE_TIMEOUT_MS,
   buildServerProvider,
@@ -286,6 +292,7 @@ export function buildCodexInitializeParams(): CodexSchema.V1InitializeParams {
 const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(function* (input: {
   readonly binaryPath: string;
   readonly homePath?: string;
+  readonly runInWsl?: boolean;
   readonly cwd: string;
   readonly customModels?: ReadonlyArray<string>;
   readonly environment?: NodeJS.ProcessEnv;
@@ -296,24 +303,37 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   // Expand here for parity with `CodexTextGeneration`/`CodexSessionRuntime`.
   const resolvedHomePath = input.homePath ? expandHomePath(input.homePath) : undefined;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const hostPlatform = yield* HostProcessPlatform;
   const environment = {
     ...input.environment,
     ...(resolvedHomePath ? { CODEX_HOME: resolvedHomePath } : {}),
   };
-  const spawnCommand = yield* resolveSpawnCommand(input.binaryPath, ["app-server"], {
-    env: environment,
-    extendEnv: true,
-  });
-  const child = yield* spawner
-    .spawn(
-      ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+  const spawnCommand: CodexSpawnInput = shouldRunCodexInWsl(
+    {
+      runInWsl: input.runInWsl ?? false,
+    },
+    hostPlatform,
+  )
+    ? makeCodexWslSpawnInput({
+        binaryPath: input.binaryPath,
+        args: ["app-server"],
         cwd: input.cwd,
         env: environment,
+        ...(input.homePath ? { homePath: input.homePath } : {}),
+      })
+    : yield* resolveSpawnCommand(input.binaryPath, ["app-server"], {
+        env: environment,
         extendEnv: true,
-        forceKillAfter: CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER,
-        shell: spawnCommand.shell,
-      }),
-    )
+      });
+  const commandOptions = {
+    cwd: spawnCommand.cwd ?? input.cwd,
+    env: spawnCommand.env ?? environment,
+    extendEnv: spawnCommand.extendEnv ?? true,
+    forceKillAfter: CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER,
+    shell: spawnCommand.shell,
+  } satisfies ChildProcess.CommandOptions;
+  const child = yield* spawner
+    .spawn(ChildProcess.make(spawnCommand.command, spawnCommand.args, commandOptions))
     .pipe(
       Effect.mapError(
         (cause) =>
@@ -462,6 +482,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   probe: (input: {
     readonly binaryPath: string;
     readonly homePath?: string;
+    readonly runInWsl?: boolean;
     readonly cwd: string;
     readonly customModels: ReadonlyArray<string>;
     readonly environment?: NodeJS.ProcessEnv;
@@ -500,6 +521,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   const probeResult = yield* probe({
     binaryPath: codexSettings.binaryPath,
     homePath: codexSettings.homePath,
+    runInWsl: codexSettings.runInWsl,
     cwd: process.cwd(),
     customModels: codexSettings.customModels,
     environment: resolvedEnvironment,

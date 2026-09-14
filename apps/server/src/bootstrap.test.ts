@@ -8,12 +8,13 @@ import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Encoding from "effect/Encoding";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 
-import { readBootstrapEnvelope } from "./bootstrap.ts";
+import { readBootstrapEnvelope, readBootstrapEnvelopeBase64 } from "./bootstrap.ts";
 import { assertNone, assertSome } from "@effect/vitest/utils";
 
 const openSyncInterceptor = vi.hoisted(() => ({ failPath: null as string | null }));
@@ -101,6 +102,19 @@ it.layer(NodeServices.layer)("readBootstrapEnvelope", (it) => {
 
       const payload = yield* readBootstrapEnvelope(TestEnvelopeSchema, fd, { timeoutMs: 100 });
       assertNone(payload);
+    }),
+  );
+
+  it.effect("reads a bootstrap envelope from base64-encoded JSON", () =>
+    Effect.gen(function* () {
+      const encoded = yield* encodeTestEnvelopeSchema({ mode: "desktop" });
+      const payload = yield* readBootstrapEnvelopeBase64(
+        TestEnvelopeSchema,
+        Encoding.encodeBase64(encoded),
+      );
+      assertSome(payload, {
+        mode: "desktop",
+      });
     }),
   );
 

@@ -118,6 +118,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
       assert.deepEqual(next.providers.codex, {
         enabled: true,
         binaryPath: "/opt/homebrew/bin/codex",
+        runInWsl: false,
         homePath: "/Users/julius/.codex",
         shadowHomePath: "",
         customModels: [],
@@ -359,6 +360,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
       assert.deepEqual(next.providers.codex, {
         enabled: true,
         binaryPath: "/opt/homebrew/bin/codex",
+        runInWsl: false,
         homePath: "",
         shadowHomePath: "",
         customModels: [],

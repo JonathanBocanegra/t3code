@@ -30,6 +30,7 @@ const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
 const BuildArch = Schema.Literals(["arm64", "x64", "universal"]);
+const DesktopIconBrand = Schema.Literals(["default", "guinness"]);
 
 const WorkspaceConfig = Schema.Struct({
   catalog: Schema.optional(Schema.Record(Schema.String, Schema.String)),
@@ -259,6 +260,20 @@ interface ResolvedBuildOptions {
   readonly verbose: boolean;
   readonly mockUpdates: boolean;
   readonly mockUpdateServerPort: number | undefined;
+  readonly desktopIconBrand: typeof DesktopIconBrand.Type;
+  readonly desktopIdentity: DesktopBuildIdentity;
+}
+
+interface DesktopBuildIdentity {
+  readonly productName: string | undefined;
+  readonly appId: string | undefined;
+  readonly executableName: string | undefined;
+  readonly artifactName: string | undefined;
+  readonly protocolScheme: string | undefined;
+  readonly userDataDirName: string | undefined;
+  readonly legacyUserDataDirName: string | undefined;
+  readonly linuxDesktopEntryName: string | undefined;
+  readonly linuxWmClass: string | undefined;
 }
 
 interface StagePackageJson {
@@ -297,6 +312,12 @@ export function createStagePnpmConfig(
     : undefined;
 }
 
+export function createStageNpmrc(): string {
+  // Windows desktop artifacts may be assembled from WSL paths; avoid shipping
+  // pnpm symlink/reparse-point layouts that Windows Electron cannot traverse.
+  return ["node-linker=hoisted", "package-import-method=copy"].join("\n");
+}
+
 function getPatchedDependencyPackageName(patchKey: string): string {
   const versionSeparator = patchKey.lastIndexOf("@");
   return versionSeparator > 0 ? patchKey.slice(0, versionSeparator) : patchKey;
@@ -328,6 +349,20 @@ const BuildEnvConfig = Config.all({
   verbose: Config.boolean("T3CODE_DESKTOP_VERBOSE").pipe(Config.withDefault(false)),
   mockUpdates: Config.boolean("T3CODE_DESKTOP_MOCK_UPDATES").pipe(Config.withDefault(false)),
   mockUpdateServerPort: Config.string("T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(Config.option),
+  desktopIconBrand: Config.schema(DesktopIconBrand, "T3CODE_DESKTOP_ICON_BRAND").pipe(
+    Config.withDefault("default"),
+  ),
+  productName: Config.string("T3CODE_DESKTOP_PRODUCT_NAME").pipe(Config.option),
+  appId: Config.string("T3CODE_DESKTOP_APP_ID").pipe(Config.option),
+  executableName: Config.string("T3CODE_DESKTOP_EXECUTABLE_NAME").pipe(Config.option),
+  artifactName: Config.string("T3CODE_DESKTOP_ARTIFACT_NAME").pipe(Config.option),
+  protocolScheme: Config.string("T3CODE_DESKTOP_PROTOCOL_SCHEME").pipe(Config.option),
+  userDataDirName: Config.string("T3CODE_DESKTOP_USER_DATA_DIR_NAME").pipe(Config.option),
+  legacyUserDataDirName: Config.string("T3CODE_DESKTOP_LEGACY_USER_DATA_DIR_NAME").pipe(
+    Config.option,
+  ),
+  linuxDesktopEntryName: Config.string("T3CODE_DESKTOP_LINUX_ENTRY_NAME").pipe(Config.option),
+  linuxWmClass: Config.string("T3CODE_DESKTOP_LINUX_WM_CLASS").pipe(Config.option),
 });
 
 const MockUpdateServerPortSchema = Schema.NumberFromString.check(
@@ -340,6 +375,8 @@ const resolveBooleanFlag = (flag: Option.Option<boolean>, envValue: boolean) =>
   Option.getOrElse(flag, () => envValue);
 const mergeOptions = <A>(a: Option.Option<A>, b: Option.Option<A>, defaultValue: A) =>
   Option.getOrElse(a, () => Option.getOrElse(b, () => defaultValue));
+const optionalTrimmed = (value: Option.Option<string>): string | undefined =>
+  Option.getOrUndefined(value)?.trim() || undefined;
 
 export const resolveMockUpdateServerPort = Effect.fn("resolveMockUpdateServerPort")(function* (
   mockUpdateServerPort: string | undefined,
@@ -401,6 +438,17 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
           }),
       ),
     ));
+  const desktopIdentity: DesktopBuildIdentity = {
+    productName: optionalTrimmed(env.productName),
+    appId: optionalTrimmed(env.appId),
+    executableName: optionalTrimmed(env.executableName),
+    artifactName: optionalTrimmed(env.artifactName),
+    protocolScheme: optionalTrimmed(env.protocolScheme),
+    userDataDirName: optionalTrimmed(env.userDataDirName),
+    legacyUserDataDirName: optionalTrimmed(env.legacyUserDataDirName),
+    linuxDesktopEntryName: optionalTrimmed(env.linuxDesktopEntryName),
+    linuxWmClass: optionalTrimmed(env.linuxWmClass),
+  };
 
   return {
     platform,
@@ -414,6 +462,8 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     verbose,
     mockUpdates,
     mockUpdateServerPort,
+    desktopIconBrand: env.desktopIconBrand,
+    desktopIdentity,
   } satisfies ResolvedBuildOptions;
 });
 
@@ -664,7 +714,18 @@ export function resolveDesktopUpdateChannel(version: string): "latest" | "nightl
   return /-nightly\.\d{8}\.\d+$/.test(version) ? "nightly" : "latest";
 }
 
-export function resolveDesktopBuildIconAssets(version: string): DesktopBuildIconAssets {
+export function resolveDesktopBuildIconAssets(
+  version: string,
+  iconBrand: typeof DesktopIconBrand.Type = "default",
+): DesktopBuildIconAssets {
+  if (iconBrand === "guinness") {
+    return {
+      macIconPng: BRAND_ASSET_PATHS.guinnessMacIconPng,
+      linuxIconPng: BRAND_ASSET_PATHS.guinnessLinuxIconPng,
+      windowsIconIco: BRAND_ASSET_PATHS.guinnessWindowsIconIco,
+    };
+  }
+
   if (resolveDesktopUpdateChannel(version) === "nightly") {
     return {
       macIconPng: BRAND_ASSET_PATHS.nightlyMacIconPng,
@@ -697,11 +758,20 @@ const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   signed: boolean,
   mockUpdates: boolean,
   mockUpdateServerPort: number | undefined,
+  desktopIdentity: DesktopBuildIdentity,
 ) {
+  const productName = desktopIdentity.productName ?? resolveDesktopProductName(version);
+  const appId = desktopIdentity.appId ?? "com.t3tools.t3code";
+  const artifactName = desktopIdentity.artifactName ?? "T3-Code-${version}-${arch}.${ext}";
+  const protocolScheme = desktopIdentity.protocolScheme ?? "t3code";
+  const executableName = desktopIdentity.executableName ?? "t3code";
+  const linuxDesktopEntryName = desktopIdentity.linuxDesktopEntryName ?? "t3code.desktop";
+  const linuxWmClass = desktopIdentity.linuxWmClass ?? executableName;
+
   const buildConfig: Record<string, unknown> = {
-    appId: "com.t3tools.t3code",
-    productName: resolveDesktopProductName(version),
-    artifactName: "T3-Code-${version}-${arch}.${ext}",
+    appId,
+    productName,
+    artifactName,
     directories: {
       buildResources: "apps/desktop/resources",
     },
@@ -726,8 +796,8 @@ const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       category: "public.app-category.developer-tools",
       protocols: [
         {
-          name: "T3 Code",
-          schemes: ["t3code"],
+          name: productName,
+          schemes: [protocolScheme],
         },
       ],
     };
@@ -736,13 +806,15 @@ const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "linux") {
     buildConfig.linux = {
       target: [target],
-      executableName: "t3code",
+      executableName,
       icon: "icons",
       category: "Development",
       desktop: {
         entry: {
-          StartupWMClass: "t3code",
+          Name: productName,
+          StartupWMClass: linuxWmClass,
         },
+        file: linuxDesktopEntryName,
       },
     };
   }
@@ -840,7 +912,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   });
 
   const appVersion = options.version ?? serverPackageJson.version;
-  const iconAssets = resolveDesktopBuildIconAssets(appVersion);
+  const iconAssets = resolveDesktopBuildIconAssets(appVersion, options.desktopIconBrand);
   const commitHash = yield* resolveGitCommitHash(repoRoot);
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
   const stageRoot = yield* mkdir({
@@ -920,7 +992,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     packageManager: rootPackageJson.packageManager,
     description: "T3 Code desktop build",
     author: "T3 Tools",
-    main: "apps/desktop/dist-electron/main.cjs",
+    main: "apps/desktop/dist-electron/bootstrap.cjs",
     build: yield* createBuildConfig(
       options.platform,
       options.target,
@@ -928,6 +1000,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       options.signed,
       options.mockUpdates,
       options.mockUpdateServerPort,
+      options.desktopIdentity,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -939,19 +1012,26 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
 
   const stagePackageJsonString = yield* encodeJsonString(stagePackageJson);
   yield* fs.writeFileString(path.join(stageAppDir, "package.json"), `${stagePackageJsonString}\n`);
+  if (options.platform === "win") {
+    yield* fs.writeFileString(path.join(stageAppDir, ".npmrc"), `${createStageNpmrc()}\n`);
+  }
 
   if (Object.keys(workspacePatchedDependencies).length > 0) {
     yield* fs.copy(path.join(repoRoot, "patches"), path.join(stageAppDir, "patches"));
   }
 
   yield* Effect.log("[desktop-artifact] Installing staged production dependencies...");
-  const installCommand = yield* resolveSpawnCommand("vp", ["install", "--prod", "--no-optional"]);
+  const installCommand = yield* resolveSpawnCommand("vp", [
+    "install",
+    "--prod",
+    "--no-frozen-lockfile",
+  ]);
   yield* runCommand(
     ChildProcess.make(installCommand.command, installCommand.args, {
       cwd: stageAppDir,
       shell: installCommand.shell,
     }),
-    { label: "vp install --prod --no-optional", verbose: options.verbose },
+    { label: "vp install --prod --no-frozen-lockfile", verbose: options.verbose },
   );
 
   // electron-builder treats several set-but-empty variables (e.g. CSC_LINK="")
@@ -1033,10 +1113,14 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   for (const entry of stageEntries) {
     const from = path.join(stageDistDir, entry);
     const stat = yield* fs.stat(from).pipe(Effect.orElseSucceed(() => null));
-    if (!stat || stat.type !== "File") continue;
+    if (!stat || (stat.type !== "File" && stat.type !== "Directory")) continue;
 
     const to = path.join(options.outputDir, entry);
-    yield* fs.copyFile(from, to);
+    if (stat.type === "Directory") {
+      yield* fs.copy(from, to);
+    } else {
+      yield* fs.copyFile(from, to);
+    }
     copiedArtifacts.push(to);
   }
 

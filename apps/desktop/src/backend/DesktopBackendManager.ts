@@ -3,6 +3,7 @@ import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Encoding from "effect/Encoding";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -36,6 +37,9 @@ const DEFAULT_BACKEND_READINESS_INTERVAL = Duration.millis(100);
 const DEFAULT_BACKEND_READINESS_REQUEST_TIMEOUT = Duration.seconds(1);
 const DEFAULT_BACKEND_TERMINATE_GRACE = Duration.seconds(2);
 const BACKEND_READINESS_PATH = "/.well-known/t3/environment";
+const DESKTOP_BOOTSTRAP_BASE64_ENV = "T3CODE_DESKTOP_BOOTSTRAP_BASE64";
+const WSL_PREPEND_NATIVE_BINS =
+  'for d in "$HOME/.local/bin" "$HOME/.bun/bin" "$HOME"/.nvm/versions/node/*/bin(N-/); do [ -d "$d" ] && PATH="$d:$PATH"; done; export PATH';
 
 type BackendProcessLayerServices = ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient;
 
@@ -43,11 +47,25 @@ type BackendProcessRunRequirements = BackendProcessLayerServices | Scope.Scope;
 
 export type BackendProcessOutputStream = "stdout" | "stderr";
 
+export type DesktopBackendLaunch =
+  | {
+      readonly type: "native";
+    }
+  | {
+      readonly type: "wsl";
+      readonly distroName: string;
+      readonly linuxEntryPath: string;
+      readonly linuxCwd: string;
+      readonly bootstrapEnvName?: string;
+    };
+
 export interface DesktopBackendStartConfig {
   readonly executablePath: string;
   readonly entryPath: string;
   readonly cwd: string;
+  readonly processCwd?: string;
   readonly env: Record<string, string | undefined>;
+  readonly launch?: DesktopBackendLaunch;
   readonly bootstrap: DesktopBackendBootstrapValue;
   readonly httpBaseUrl: URL;
   readonly captureOutput: boolean;
@@ -225,6 +243,65 @@ function drainBackendOutput(
 
 const encodeBootstrapJson = Schema.encodeEffect(Schema.fromJsonString(DesktopBackendBootstrap));
 
+function shellSingleQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function buildWslBackendShellCommand(input: {
+  readonly bootstrapEnvName: string;
+  readonly linuxEntryPath: string;
+}): string {
+  return [
+    WSL_PREPEND_NATIVE_BINS,
+    `IFS= read -r ${input.bootstrapEnvName} || exit 1`,
+    `export ${input.bootstrapEnvName}`,
+    ["exec", "node", shellSingleQuote(input.linuxEntryPath)].join(" "),
+  ].join("; ");
+}
+
+function resolveBackendProcessCommand(
+  options: RunBackendProcessOptions,
+  bootstrapJson: string,
+): {
+  readonly executablePath: string;
+  readonly args: ReadonlyArray<string>;
+  readonly cwd: string;
+  readonly stdin: "ignore" | Stream.Stream<Uint8Array>;
+  readonly useBootstrapFd: boolean;
+} {
+  const launch = options.launch ?? { type: "native" };
+  if (launch.type === "wsl") {
+    const bootstrapEnvName = launch.bootstrapEnvName ?? DESKTOP_BOOTSTRAP_BASE64_ENV;
+    return {
+      executablePath: options.executablePath,
+      args: [
+        "--distribution",
+        launch.distroName,
+        "--cd",
+        launch.linuxCwd,
+        "--exec",
+        "zsh",
+        "-fc",
+        buildWslBackendShellCommand({
+          bootstrapEnvName,
+          linuxEntryPath: launch.linuxEntryPath,
+        }),
+      ],
+      cwd: options.processCwd ?? options.cwd,
+      stdin: Stream.encodeText(Stream.make(`${Encoding.encodeBase64(bootstrapJson)}\n`)),
+      useBootstrapFd: false,
+    };
+  }
+
+  return {
+    executablePath: options.executablePath,
+    args: [options.entryPath, "--bootstrap-fd", "3"],
+    cwd: options.processCwd ?? options.cwd,
+    stdin: "ignore",
+    useBootstrapFd: true,
+  };
+}
+
 const runBackendProcess = Effect.fn("runBackendProcess")(function* (
   options: RunBackendProcessOptions,
 ): Effect.fn.Return<BackendProcessExit, BackendProcessError, BackendProcessRunRequirements> {
@@ -233,28 +310,28 @@ const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     Effect.mapError((cause) => new BackendProcessBootstrapEncodeError({ cause })),
   );
   const onOutput = options.onOutput ?? (() => Effect.void);
-  const command = ChildProcess.make(
-    options.executablePath,
-    [options.entryPath, "--bootstrap-fd", "3"],
-    {
-      cwd: options.cwd,
-      env: options.env,
-      extendEnv: true,
-      // In Electron main, process.execPath points to the Electron binary.
-      // Run the child in Node mode so this backend process does not become a GUI app instance.
-      stdin: "ignore",
-      stdout: options.captureOutput ? "pipe" : "inherit",
-      stderr: options.captureOutput ? "pipe" : "inherit",
-      killSignal: "SIGTERM",
-      forceKillAfter: DEFAULT_BACKEND_TERMINATE_GRACE,
-      additionalFds: {
-        fd3: {
-          type: "input",
-          stream: Stream.encodeText(Stream.make(`${bootstrapJson}\n`)),
-        },
-      },
-    },
-  );
+  const processCommand = resolveBackendProcessCommand(options, bootstrapJson);
+  const command = ChildProcess.make(processCommand.executablePath, processCommand.args, {
+    cwd: processCommand.cwd,
+    env: options.env,
+    extendEnv: true,
+    // Native desktop launches use Electron's Node mode; WSL launches run Linux node directly.
+    stdin: processCommand.stdin,
+    stdout: options.captureOutput ? "pipe" : "inherit",
+    stderr: options.captureOutput ? "pipe" : "inherit",
+    killSignal: "SIGTERM",
+    forceKillAfter: DEFAULT_BACKEND_TERMINATE_GRACE,
+    ...(processCommand.useBootstrapFd
+      ? {
+          additionalFds: {
+            fd3: {
+              type: "input",
+              stream: Stream.encodeText(Stream.make(`${bootstrapJson}\n`)),
+            },
+          },
+        }
+      : {}),
+  });
 
   const handle = yield* spawner
     .spawn(command)

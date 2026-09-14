@@ -6,11 +6,13 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Encoding from "effect/Encoding";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Scope from "effect/Scope";
@@ -99,6 +101,14 @@ const healthyHttpClientLayer = httpClientLayer((request) =>
 
 function decodeBootstrap(raw: string) {
   return decodeDesktopBackendBootstrap(raw);
+}
+
+function decodeBase64String(raw: string): string {
+  const decoded = Encoding.decodeBase64String(raw);
+  if (Result.isFailure(decoded)) {
+    throw decoded.failure;
+  }
+  return decoded.success;
 }
 
 function makeManagerLayer(input: {
@@ -214,6 +224,105 @@ describe("DesktopBackendManager", () => {
         );
 
         assert.deepEqual(yield* decodeBootstrap(bootstrapJson), configWithObservability);
+      }).pipe(Effect.provide(managerLayer));
+    }),
+  );
+
+  it.effect("spawns a WSL backend with bootstrap JSON in the Linux process environment", () =>
+    Effect.gen(function* () {
+      let spawnedCommand: ChildProcess.Command | undefined;
+      let stdinBootstrapBase64 = "";
+      let readyCount = 0;
+      const ready = yield* Deferred.make<void>();
+      const exited = yield* Queue.unbounded<void>();
+
+      const spawnerLayer = Layer.succeed(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            spawnedCommand = command;
+            if (command._tag === "StandardCommand") {
+              const stdinConfig = command.options.stdin;
+              const stdinInput =
+                stdinConfig && typeof stdinConfig === "object" && "stream" in stdinConfig
+                  ? stdinConfig.stream
+                  : stdinConfig;
+              if (stdinInput !== undefined && typeof stdinInput !== "string") {
+                stdinBootstrapBase64 = yield* stdinInput.pipe(Stream.decodeText(), Stream.mkString);
+              }
+            }
+            return makeProcess({
+              exitCode: Deferred.await(ready).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+            });
+          }),
+        ),
+      );
+
+      const config: DesktopBackendManager.DesktopBackendStartConfig = {
+        ...baseConfig,
+        executablePath: "C:\\Windows\\System32\\wsl.exe",
+        entryPath: "\\\\wsl.localhost\\Ubuntu\\home\\ada\\repo\\apps\\server\\dist\\bin.mjs",
+        cwd: "\\\\wsl.localhost\\Ubuntu\\home\\ada\\repo",
+        processCwd: "C:\\Windows",
+        env: { ELECTRON_RUN_AS_NODE: undefined },
+        launch: {
+          type: "wsl",
+          distroName: "Ubuntu",
+          linuxEntryPath: "/home/ada/repo/apps/server/dist/bin.mjs",
+          linuxCwd: "/home/ada/repo",
+        },
+      };
+
+      const managerLayer = makeManagerLayer({
+        config,
+        spawnerLayer,
+        desktopWindow: {
+          handleBackendReady: Effect.sync(() => {
+            readyCount += 1;
+          }).pipe(Effect.andThen(Deferred.succeed(ready, void 0))),
+        },
+        backendOutputLog: {
+          writeSessionBoundary: ({ phase }) =>
+            phase === "END" ? Queue.offer(exited, void 0).pipe(Effect.asVoid) : Effect.void,
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const manager = yield* DesktopBackendManager.DesktopBackendManager;
+        yield* manager.start;
+        yield* Queue.take(exited);
+
+        assert.equal(readyCount, 1);
+        assert.isDefined(spawnedCommand);
+        if (spawnedCommand._tag !== "StandardCommand") {
+          throw new Error("Expected backend to spawn a standard command.");
+        }
+
+        assert.equal(spawnedCommand.command, "C:\\Windows\\System32\\wsl.exe");
+        assert.deepEqual(spawnedCommand.args.slice(0, 7), [
+          "--distribution",
+          "Ubuntu",
+          "--cd",
+          "/home/ada/repo",
+          "--exec",
+          "zsh",
+          "-fc",
+        ]);
+        assert.equal(spawnedCommand.options.cwd, "C:\\Windows");
+        assert.isUndefined(spawnedCommand.options.additionalFds);
+        assert.equal(spawnedCommand.options.env?.ELECTRON_RUN_AS_NODE, undefined);
+
+        const shellCommand = spawnedCommand.args[7];
+        if (typeof shellCommand !== "string") {
+          throw new Error("Expected WSL backend launch to include a shell command.");
+        }
+        assert.include(shellCommand, "IFS= read -r T3CODE_DESKTOP_BOOTSTRAP_BASE64");
+        assert.include(shellCommand, "export T3CODE_DESKTOP_BOOTSTRAP_BASE64");
+        assert.include(shellCommand, "node '/home/ada/repo/apps/server/dist/bin.mjs'");
+        assert.deepEqual(
+          yield* decodeBootstrap(decodeBase64String(stdinBootstrapBase64.trim())),
+          baseConfig.bootstrap,
+        );
       }).pipe(Effect.provide(managerLayer));
     }),
   );

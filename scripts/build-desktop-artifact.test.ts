@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import {
+  createStageNpmrc,
   createStagePnpmConfig,
   resolveDesktopRuntimeDependencies,
   resolveBuildOptions,
@@ -41,6 +42,14 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       macIconPng: BRAND_ASSET_PATHS.nightlyMacIconPng,
       linuxIconPng: BRAND_ASSET_PATHS.nightlyLinuxIconPng,
       windowsIconIco: BRAND_ASSET_PATHS.nightlyWindowsIconIco,
+    });
+  });
+
+  it("uses the Guinness toucan poster artwork when the desktop icon brand is Guinness", () => {
+    assert.deepStrictEqual(resolveDesktopBuildIconAssets("0.0.17", "guinness"), {
+      macIconPng: BRAND_ASSET_PATHS.guinnessMacIconPng,
+      linuxIconPng: BRAND_ASSET_PATHS.guinnessLinuxIconPng,
+      windowsIconIco: BRAND_ASSET_PATHS.guinnessWindowsIconIco,
     });
   });
 
@@ -142,6 +151,10 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     );
   });
 
+  it("uses a copied hoisted dependency layout for staged Windows desktop apps", () => {
+    assert.equal(createStageNpmrc(), "node-linker=hoisted\npackage-import-method=copy");
+  });
+
   it("falls back to the default mock update port when the configured port is blank", () => {
     assert.equal(resolveMockUpdateServerUrl(undefined), "http://localhost:3000");
     assert.equal(resolveMockUpdateServerUrl(4123), "http://localhost:4123");
@@ -238,6 +251,36 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(resolved.signed, false);
       assert.equal(resolved.verbose, false);
       assert.equal(resolved.mockUpdates, false);
+    }),
+  );
+
+  it.effect("resolves the desktop icon brand from env", () =>
+    Effect.gen(function* () {
+      const resolved = yield* resolveBuildOptions({
+        platform: Option.some("win"),
+        target: Option.some("dir"),
+        arch: Option.some("x64"),
+        buildVersion: Option.none(),
+        outputDir: Option.none(),
+        skipBuild: Option.none(),
+        keepStage: Option.none(),
+        signed: Option.none(),
+        verbose: Option.none(),
+        mockUpdates: Option.none(),
+        mockUpdateServerPort: Option.none(),
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                T3CODE_DESKTOP_ICON_BRAND: "guinness",
+              },
+            }),
+          ),
+        ),
+      );
+
+      assert.equal(resolved.desktopIconBrand, "guinness");
     }),
   );
 });
