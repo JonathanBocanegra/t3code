@@ -79,7 +79,9 @@ import {
 } from "../../lib/terminalContext";
 import { useComposerPathSearch } from "../../lib/composerPathSearchState";
 import { type ElementContextDraft } from "../../lib/elementContext";
+import { type CanvasContextDraft } from "../../lib/canvasContext";
 import { ComposerPendingElementContexts } from "./ComposerPendingElementContexts";
+import { ComposerPendingCanvasContexts } from "./ComposerPendingCanvasContexts";
 import { ComposerPendingReviewComments } from "./ComposerPendingReviewComments";
 import { ComposerPreviewAnnotationCards } from "./ComposerPreviewAnnotationCards";
 import {
@@ -501,6 +503,7 @@ export interface ChatComposerHandle {
     images: ComposerImageAttachment[];
     terminalContexts: TerminalContextDraft[];
     elementContexts: ElementContextDraft[];
+    canvasContexts: CanvasContextDraft[];
     previewAnnotations: PreviewAnnotationPayload[];
     reviewComments: ReviewCommentContext[];
     selectedPromptEffort: string | null;
@@ -710,6 +713,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerImages = composerDraft.images;
   const composerTerminalContexts = composerDraft.terminalContexts;
   const composerElementContexts = composerDraft.elementContexts;
+  const composerCanvasContexts = composerDraft.canvasContexts;
   const composerPreviewAnnotations = composerDraft.previewAnnotations;
   const composerReviewComments = composerDraft.reviewComments;
   const nonPersistedComposerImageIds = composerDraft.nonPersistedImageIds;
@@ -729,6 +733,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const removeComposerDraftElementContext = useComposerDraftStore(
     (store) => store.removeElementContext,
+  );
+  const removeComposerDraftCanvasContext = useComposerDraftStore(
+    (store) => store.removeCanvasContext,
   );
   const removeComposerDraftPreviewAnnotation = useComposerDraftStore(
     (store) => store.removePreviewAnnotation,
@@ -1025,10 +1032,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         terminalContexts: composerTerminalContexts,
         elementContextCount:
           composerElementContexts.length +
+          composerCanvasContexts.length +
           composerPreviewAnnotations.length +
           composerReviewComments.length,
       }),
     [
+      composerCanvasContexts.length,
       composerElementContexts.length,
       composerImages.length,
       composerPreviewAnnotations.length,
@@ -2578,6 +2587,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         images: composerImagesRef.current,
         terminalContexts: composerTerminalContextsRef.current,
         elementContexts: composerElementContextsRef.current,
+        canvasContexts: composerCanvasContexts,
         previewAnnotations: composerPreviewAnnotations,
         reviewComments: composerReviewComments,
         selectedPromptEffort,
@@ -2599,6 +2609,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerImagesRef,
       composerTerminalContextsRef,
       composerElementContextsRef,
+      composerCanvasContexts,
       composerPreviewAnnotations,
       composerReviewComments,
       isConnecting,
@@ -2908,6 +2919,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   contexts={composerElementContexts}
                   onRemove={(contextId) =>
                     removeComposerDraftElementContext(composerDraftTarget, contextId)
+                  }
+                  className="mb-3"
+                />
+              )}
+
+            {!isComposerCollapsedMobile &&
+              !isComposerApprovalState &&
+              pendingUserInputs.length === 0 &&
+              composerCanvasContexts.length > 0 && (
+                <ComposerPendingCanvasContexts
+                  contexts={composerCanvasContexts}
+                  onRemove={(contextId) =>
+                    removeComposerDraftCanvasContext(composerDraftTarget, contextId)
                   }
                   className="mb-3"
                 />

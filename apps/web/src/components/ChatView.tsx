@@ -194,6 +194,11 @@ import {
   type ElementContextDraft,
   formatElementContextLabel,
 } from "../lib/elementContext";
+import {
+  appendCanvasContextsToPrompt,
+  type CanvasContextSelection,
+  formatCanvasContextLabel,
+} from "../lib/canvasContext";
 import { appendPreviewAnnotationPrompt } from "../lib/previewAnnotation";
 import { appendReviewCommentsToPrompt, type ReviewCommentContext } from "../reviewCommentContext";
 import { environmentCatalog } from "../connection/catalog";
@@ -386,6 +391,13 @@ const PreviewPanel = lazy(() =>
 );
 const DiffPanel = lazy(() => import("./DiffPanel"));
 const FilePreviewPanel = lazy(() => import("./files/FilePreviewPanel"));
+const CanvasPanel = lazy(() => import("./canvas/CanvasPanel"));
+/**
+ * Scene a fresh canvas surface opens. `.t3code/` is the project-local config
+ * directory the VCS integration already uses, and `projects.writeFile` creates
+ * missing parents, so the first edit materializes both the folder and the file.
+ */
+const DEFAULT_CANVAS_SCENE_PATH = ".t3code/canvas.excalidraw";
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
 const TYPE_TO_FOCUS_EDITABLE_SELECTOR = [
   "input",
@@ -1223,6 +1235,8 @@ function ChatViewContent(props: ChatViewProps) {
   const setComposerDraftElementContexts = useComposerDraftStore(
     (store) => store.setElementContexts,
   );
+  const setComposerDraftCanvasContexts = useComposerDraftStore((store) => store.setCanvasContexts);
+  const addComposerDraftCanvasContexts = useComposerDraftStore((store) => store.addCanvasContexts);
   const setComposerDraftPreviewAnnotations = useComposerDraftStore(
     (store) => store.setPreviewAnnotations,
   );
@@ -1602,12 +1616,11 @@ function ChatViewContent(props: ChatViewProps) {
   const pendingFileSurfaceIds = activeProjectKey
     ? (pendingFileSurfaceIdsByProject.get(activeProjectKey) ?? EMPTY_PENDING_FILE_SURFACE_IDS)
     : EMPTY_PENDING_FILE_SURFACE_IDS;
-  const handleFilePendingChange = useCallback(
-    (relativePath: string, pending: boolean) => {
+  const setSurfacePending = useCallback(
+    (surfaceId: string, pending: boolean) => {
       if (!activeProjectKey) return;
       setPendingFileSurfaceIdsByProject((currentByProject) => {
         const current = currentByProject.get(activeProjectKey) ?? EMPTY_PENDING_FILE_SURFACE_IDS;
-        const surfaceId = `file:${relativePath}`;
         if (current.has(surfaceId) === pending) return currentByProject;
         const next = new Set(current);
         if (pending) next.add(surfaceId);
@@ -1619,6 +1632,20 @@ function ChatViewContent(props: ChatViewProps) {
       });
     },
     [activeProjectKey],
+  );
+  const handleFilePendingChange = useCallback(
+    (relativePath: string, pending: boolean) => {
+      setSurfacePending(`file:${relativePath}`, pending);
+    },
+    [setSurfacePending],
+  );
+  // Canvas surface ids are `canvas:${scenePath}` (see `rightPanelStore.ts`), so
+  // an unsaved scene lights the same tab dot the file editor uses.
+  const handleCanvasPendingChange = useCallback(
+    (scenePath: string, pending: boolean) => {
+      setSurfacePending(`canvas:${scenePath}`, pending);
+    },
+    [setSurfacePending],
   );
   const configuredPreviewUrls = useMemo(
     () => getConfiguredPreviewUrls(activeProject?.scripts),
@@ -3046,6 +3073,31 @@ function ChatViewContent(props: ChatViewProps) {
     },
     [activeProject, activeThreadRef],
   );
+  const addCanvasSurface = useCallback(() => {
+    if (!activeThreadRef || !activeProject) return;
+    useRightPanelStore.getState().openCanvas(activeThreadRef, DEFAULT_CANVAS_SCENE_PATH);
+  }, [activeProject, activeThreadRef]);
+  /**
+   * Grab handler for the canvas panel — the drawing-surface sibling of
+   * `addTerminalContextToDraft`. Chips land in the composer draft rather than
+   * the prompt text, so nothing is inserted at the cursor.
+   */
+  const addCanvasContextsToDraft = useCallback(
+    (contexts: CanvasContextSelection[], omittedCount: number) => {
+      const added = addComposerDraftCanvasContexts(composerDraftTarget, contexts);
+      if (omittedCount > 0) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: "Selection trimmed",
+            description: `Only ${contexts.length} of ${contexts.length + omittedCount} selected elements were grabbed.`,
+          }),
+        );
+      }
+      if (added > 0) scheduleComposerFocus();
+    },
+    [addComposerDraftCanvasContexts, composerDraftTarget, scheduleComposerFocus],
+  );
   const togglePreviewPanel = useCallback(() => {
     if (!activeThreadRef || !isPreviewSupportedInRuntime()) return;
     if (previewPanelOpen) {
@@ -3983,6 +4035,7 @@ function ChatViewContent(props: ChatViewProps) {
         draft.images.length > 0 ||
         draft.terminalContexts.length > 0 ||
         draft.elementContexts.length > 0 ||
+        draft.canvasContexts.length > 0 ||
         draft.previewAnnotations.length > 0 ||
         draft.reviewComments.length > 0),
     );
@@ -4485,6 +4538,7 @@ function ChatViewContent(props: ChatViewProps) {
       images: composerImages,
       terminalContexts: composerTerminalContexts,
       elementContexts: composerElementContexts,
+      canvasContexts: composerCanvasContexts,
       previewAnnotations: composerPreviewAnnotations,
       reviewComments: composerReviewComments,
       selectedProvider: ctxSelectedProvider,
@@ -4505,6 +4559,7 @@ function ChatViewContent(props: ChatViewProps) {
       terminalContexts: composerTerminalContexts,
       elementContextCount:
         composerElementContexts.length +
+        composerCanvasContexts.length +
         composerPreviewAnnotations.length +
         composerReviewComments.length,
     });
@@ -4526,6 +4581,7 @@ function ChatViewContent(props: ChatViewProps) {
       composerImages.length === 0 &&
       sendableComposerTerminalContexts.length === 0 &&
       composerElementContexts.length === 0 &&
+      composerCanvasContexts.length === 0 &&
       composerPreviewAnnotations.length === 0 &&
       composerReviewComments.length === 0
         ? parseStandaloneComposerSlashCommand(trimmed)
@@ -4600,11 +4656,15 @@ function ChatViewContent(props: ChatViewProps) {
     const composerImagesSnapshot = [...composerImages];
     const composerTerminalContextsSnapshot = [...sendableComposerTerminalContexts];
     const composerElementContextsSnapshot = [...composerElementContexts];
+    const composerCanvasContextsSnapshot = [...composerCanvasContexts];
     const composerPreviewAnnotationsSnapshot = [...composerPreviewAnnotations];
     const composerReviewCommentsSnapshot: ReviewCommentContext[] = [...composerReviewComments];
-    const messageTextWithContexts = appendElementContextsToPrompt(
-      appendTerminalContextsToPrompt(promptForSend, composerTerminalContextsSnapshot),
-      composerElementContextsSnapshot,
+    const messageTextWithContexts = appendCanvasContextsToPrompt(
+      appendElementContextsToPrompt(
+        appendTerminalContextsToPrompt(promptForSend, composerTerminalContextsSnapshot),
+        composerElementContextsSnapshot,
+      ),
+      composerCanvasContextsSnapshot,
     );
     const messageTextWithPreviewAnnotations = composerPreviewAnnotationsSnapshot.reduce(
       (text, annotation) => appendPreviewAnnotationPrompt(text, annotation),
@@ -4700,6 +4760,8 @@ function ChatViewContent(props: ChatViewProps) {
         titleSeed = formatTerminalContextLabel(composerTerminalContextsSnapshot[0]!);
       } else if (composerElementContextsSnapshot.length > 0) {
         titleSeed = formatElementContextLabel(composerElementContextsSnapshot[0]!);
+      } else if (composerCanvasContextsSnapshot.length > 0) {
+        titleSeed = formatCanvasContextLabel(composerCanvasContextsSnapshot[0]!);
       } else {
         titleSeed = "New thread";
       }
@@ -4811,6 +4873,8 @@ function ChatViewContent(props: ChatViewProps) {
         composerImagesRef.current.length === 0 &&
         composerTerminalContextsRef.current.length === 0 &&
         composerElementContextsRef.current.length === 0 &&
+        (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.canvasContexts
+          .length ?? 0) === 0 &&
         (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.previewAnnotations
           .length ?? 0) === 0 &&
         (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.reviewComments
@@ -4833,6 +4897,7 @@ function ChatViewContent(props: ChatViewProps) {
         addComposerDraftImages(composerDraftTarget, retryComposerImages);
         setComposerDraftTerminalContexts(composerDraftTarget, composerTerminalContextsSnapshot);
         setComposerDraftElementContexts(composerDraftTarget, composerElementContextsSnapshot);
+        setComposerDraftCanvasContexts(composerDraftTarget, composerCanvasContextsSnapshot);
         setComposerDraftPreviewAnnotations(composerDraftTarget, composerPreviewAnnotationsSnapshot);
         setComposerDraftReviewComments(composerDraftTarget, composerReviewCommentsSnapshot);
         composerRef.current?.resetCursorState({
@@ -5611,6 +5676,17 @@ function ChatViewContent(props: ChatViewProps) {
         timestampFormat={timestampFormat}
         mode="embedded"
       />
+    ) : activeRightPanelSurface?.kind === "canvas" && activeProject && activeWorkspaceRoot ? (
+      <Suspense fallback={null}>
+        <CanvasPanel
+          environmentId={activeProject.environmentId}
+          cwd={activeWorkspaceRoot}
+          scenePath={activeRightPanelSurface.resourceId}
+          threadRef={activeThreadRef}
+          onGrabSelection={addCanvasContextsToDraft}
+          onPendingChange={handleCanvasPendingChange}
+        />
+      </Suspense>
     ) : (activeRightPanelSurface?.kind === "files" || activeRightPanelSurface?.kind === "file") &&
       activeProject &&
       activeWorkspaceRoot ? (
@@ -6038,9 +6114,11 @@ function ChatViewContent(props: ChatViewProps) {
           onAddTerminal={addTerminalSurface}
           onAddDiff={addDiffSurface}
           onAddFiles={addFilesSurface}
+          onAddCanvas={addCanvasSurface}
           browserAvailable={isPreviewSupportedInRuntime()}
           diffAvailable={isServerThread && isGitRepo}
           filesAvailable={activeProject !== null}
+          canvasAvailable={activeProject !== null}
         >
           {rightPanelContent}
         </RightPanelTabs>
@@ -6065,9 +6143,11 @@ function ChatViewContent(props: ChatViewProps) {
             onAddTerminal={addTerminalSurface}
             onAddDiff={addDiffSurface}
             onAddFiles={addFilesSurface}
+            onAddCanvas={addCanvasSurface}
             browserAvailable={isPreviewSupportedInRuntime()}
             diffAvailable={isServerThread && isGitRepo}
             filesAvailable={activeProject !== null}
+            canvasAvailable={activeProject !== null}
           >
             {rightPanelContent}
           </RightPanelTabs>

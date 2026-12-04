@@ -1,3 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off - Build config; runs in Node before any Effect runtime.
+import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
+
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
@@ -5,6 +10,7 @@ import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import { defineProject, type TestProjectInlineConfiguration } from "vite-plus/test/config";
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
+import type { Plugin } from "vite";
 import pkg from "./package.json" with { type: "json" };
 
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
@@ -124,6 +130,93 @@ const configuredAllowedHosts = (process.env.T3CODE_DEV_ALLOWED_HOSTS ?? "")
   .filter((entry) => entry.length > 0);
 const allowedHosts = [".ts.net", ...configuredAllowedHosts];
 
+// Must match `EXCALIDRAW_ASSET_PATH` in src/components/canvas/CanvasPanel.tsx.
+const EXCALIDRAW_ASSET_ROUTE = "/excalidraw-assets";
+
+/**
+ * Serve Excalidraw's scene fonts from this origin.
+ *
+ * Excalidraw asks for each font as `./fonts/<Family>/<file>.woff2`, resolved
+ * against `window.EXCALIDRAW_ASSET_PATH`, and then *unconditionally* appends
+ * `https://esm.sh/@excalidraw/excalidraw@<version>/dist/prod/` as a second
+ * candidate. Without a local copy that CDN is the only source, which fails on
+ * an air-gapped or egress-restricted host and is blocked outright by the
+ * desktop CSP (`font-src 'self' <scheme>: data:`).
+ *
+ * Neither of the obvious mechanisms works:
+ *
+ * - `import.meta.glob` would emit the files under content-hashed, flattened
+ *   names, and Excalidraw needs the literal `fonts/<Family>/<file>` layout
+ *   under one base URL.
+ * - `public/` is tracked by git, so it would commit 14 MB of binaries that
+ *   drift from the installed package on every upgrade.
+ *
+ * So: stream them from `node_modules` in dev, copy the tree in `writeBundle`
+ * for the build. The four `url("./fonts/Assistant/…")` references inside the
+ * package's own stylesheet need none of this — they are CSS-relative and go
+ * through Vite's asset pipeline.
+ */
+function excalidrawAssets(): Plugin {
+  const require = NodeModule.createRequire(import.meta.url);
+  // The package exports map has no "./package.json" entry, so resolve the
+  // entry point instead: `dist/prod/index.js` sits beside `dist/prod/fonts`.
+  const fontsDir = NodePath.resolve(
+    NodePath.dirname(require.resolve("@excalidraw/excalidraw")),
+    "fonts",
+  );
+  let copied = false;
+
+  const assertFontsExist = async () => {
+    const info = await NodeFSP.stat(fontsDir).catch(() => null);
+    if (info?.isDirectory()) return;
+    throw new Error(
+      `Excalidraw fonts not found at ${fontsDir}. Canvas fonts would silently fall back to a CDN.`,
+    );
+  };
+
+  return {
+    name: "t3code:excalidraw-assets",
+    async buildStart() {
+      await assertFontsExist();
+    },
+    configureServer(server) {
+      server.middlewares.use(EXCALIDRAW_ASSET_ROUTE, (req, res, next) => {
+        const requested = (req.url ?? "/").split("?")[0]?.split("#")[0] ?? "/";
+        const relative = NodePath.normalize(decodeURIComponent(requested)).replace(/^[/\\]+/, "");
+        // Resolved one level above `fonts/` because that is the base the
+        // client's URLs are relative to, then confined back to the font tree so
+        // a `..` segment cannot reach the rest of the package.
+        const absolute = NodePath.resolve(fontsDir, "..", relative);
+        if (!absolute.startsWith(`${fontsDir}${NodePath.sep}`)) {
+          next();
+          return;
+        }
+        void NodeFSP.readFile(absolute).then(
+          (body) => {
+            res.setHeader(
+              "Content-Type",
+              absolute.endsWith(".woff2") ? "font/woff2" : "application/octet-stream",
+            );
+            res.setHeader("Cache-Control", "max-age=31536000, immutable");
+            res.end(body);
+          },
+          () => {
+            next();
+          },
+        );
+      });
+    },
+    async writeBundle(options) {
+      if (copied) return;
+      copied = true;
+      const outDir = options.dir ?? NodePath.resolve(process.cwd(), "dist");
+      await NodeFSP.cp(fontsDir, NodePath.join(outDir, "excalidraw-assets", "fonts"), {
+        recursive: true,
+      });
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
     plugins: [
@@ -138,11 +231,17 @@ export default defineConfig(() => {
         presets: [reactCompilerPreset()],
       }),
       tailwindcss(),
+      excalidrawAssets(),
     ],
     optimizeDeps: {
       include: [
         "@clerk/clerk-js",
         "@clerk/react/internal",
+        // Only ever reached through the canvas panel's dynamic import. Without
+        // pre-bundling, first open triggers a mid-session re-optimize and a
+        // full page reload. Dev resolves the `development` condition, so the
+        // first cold prebundle is slow — that is the 28 MB unminified build.
+        "@excalidraw/excalidraw",
         "@pierre/diffs",
         "@pierre/diffs/editor",
         "@pierre/diffs/react",

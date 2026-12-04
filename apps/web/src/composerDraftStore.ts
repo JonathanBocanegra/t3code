@@ -45,6 +45,12 @@ import {
   elementContextDedupKey,
   newElementContextId,
 } from "./lib/elementContext";
+import {
+  type CanvasContextDraft,
+  type CanvasContextSelection,
+  canvasContextDedupKey,
+  newCanvasContextId,
+} from "./lib/canvasContext";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { useShallow } from "zustand/react/shallow";
@@ -125,11 +131,38 @@ const PersistedElementContextDraft = Schema.Struct({
 });
 type PersistedElementContextDraft = typeof PersistedElementContextDraft.Type;
 
+const PersistedCanvasContextBinding = Schema.Struct({
+  from: Schema.NullOr(Schema.String),
+  to: Schema.NullOr(Schema.String),
+});
+
+/**
+ * Canvas grabs carry no `threadId`: unlike an element pick, the selection is
+ * addressed by scene path + element id, which is already thread-independent.
+ */
+const PersistedCanvasContextDraft = Schema.Struct({
+  id: Schema.String,
+  pickedAt: Schema.String,
+  elementId: Schema.String,
+  elementType: Schema.String,
+  scenePath: Schema.String,
+  text: Schema.NullOr(Schema.String),
+  x: Schema.Number,
+  y: Schema.Number,
+  width: Schema.Number,
+  height: Schema.Number,
+  binding: Schema.NullOr(PersistedCanvasContextBinding),
+  boundElementIds: Schema.Array(Schema.String),
+  groupIds: Schema.Array(Schema.String),
+});
+type PersistedCanvasContextDraft = typeof PersistedCanvasContextDraft.Type;
+
 const PersistedComposerThreadDraftState = Schema.Struct({
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
   terminalContexts: Schema.optionalKey(Schema.Array(PersistedTerminalContextDraft)),
   elementContexts: Schema.optionalKey(Schema.Array(PersistedElementContextDraft)),
+  canvasContexts: Schema.optionalKey(Schema.Array(PersistedCanvasContextDraft)),
   previewAnnotations: Schema.optionalKey(Schema.Array(PreviewAnnotationPayloadSchema)),
   reviewComments: Schema.optionalKey(Schema.Array(ReviewCommentContextSchema)),
   // Keyed by `ProviderInstanceId` (open branded slug) so custom provider
@@ -260,6 +293,12 @@ export interface ComposerThreadDraftState {
    * re-derive the snapshot from on reload.
    */
   elementContexts: ElementContextDraft[];
+  /**
+   * Canvas selections grabbed from the Excalidraw surface. Persisted inline for
+   * the same reason as `elementContexts`: the scene can be edited, or the panel
+   * closed, between pick and send, so the snapshot has to stand on its own.
+   */
+  canvasContexts: CanvasContextDraft[];
   previewAnnotations: PreviewAnnotationPayload[];
   reviewComments: ReviewCommentContext[];
   /**
@@ -474,6 +513,25 @@ interface ComposerDraftStoreState {
   ) => void;
   removeElementContext: (threadRef: ComposerThreadTarget, contextId: string) => void;
   clearElementContexts: (threadRef: ComposerThreadTarget) => void;
+  /**
+   * Append a canvas grab to the draft. Selection is inherently a batch, so this
+   * is plural where `addElementContext` is singular. Returns the number of
+   * contexts accepted after dedupe against what is already attached.
+   */
+  addCanvasContexts: (
+    threadRef: ComposerThreadTarget,
+    selections: ReadonlyArray<CanvasContextSelection>,
+  ) => number;
+  /**
+   * Replace the entire canvas-contexts list (used by send-failure retry to
+   * restore the pre-send snapshot).
+   */
+  setCanvasContexts: (
+    threadRef: ComposerThreadTarget,
+    contexts: ReadonlyArray<CanvasContextDraft>,
+  ) => void;
+  removeCanvasContext: (threadRef: ComposerThreadTarget, contextId: string) => void;
+  clearCanvasContexts: (threadRef: ComposerThreadTarget) => void;
   addPreviewAnnotation: (
     threadRef: ComposerThreadTarget,
     annotation: PreviewAnnotationPayload,
@@ -572,12 +630,14 @@ const EMPTY_IDS: string[] = [];
 const EMPTY_PERSISTED_ATTACHMENTS: PersistedComposerImageAttachment[] = [];
 const EMPTY_TERMINAL_CONTEXTS: TerminalContextDraft[] = [];
 const EMPTY_ELEMENT_CONTEXTS: ElementContextDraft[] = [];
+const EMPTY_CANVAS_CONTEXTS: CanvasContextDraft[] = [];
 const EMPTY_PREVIEW_ANNOTATIONS: PreviewAnnotationPayload[] = [];
 const EMPTY_REVIEW_COMMENTS: ReviewCommentContext[] = [];
 Object.freeze(EMPTY_IMAGES);
 Object.freeze(EMPTY_IDS);
 Object.freeze(EMPTY_PERSISTED_ATTACHMENTS);
 Object.freeze(EMPTY_ELEMENT_CONTEXTS);
+Object.freeze(EMPTY_CANVAS_CONTEXTS);
 Object.freeze(EMPTY_PREVIEW_ANNOTATIONS);
 Object.freeze(EMPTY_REVIEW_COMMENTS);
 const EMPTY_MODEL_SELECTION_BY_PROVIDER: Partial<Record<ProviderDriverKind, ModelSelection>> =
@@ -594,6 +654,7 @@ const EMPTY_THREAD_DRAFT = Object.freeze<ComposerThreadDraftState>({
   persistedAttachments: EMPTY_PERSISTED_ATTACHMENTS,
   terminalContexts: EMPTY_TERMINAL_CONTEXTS,
   elementContexts: EMPTY_ELEMENT_CONTEXTS,
+  canvasContexts: EMPTY_CANVAS_CONTEXTS,
   previewAnnotations: EMPTY_PREVIEW_ANNOTATIONS,
   reviewComments: EMPTY_REVIEW_COMMENTS,
   modelSelectionByProvider: EMPTY_MODEL_SELECTION_BY_PROVIDER,
@@ -616,6 +677,7 @@ export function createEmptyThreadDraft(): ComposerThreadDraftState {
     persistedAttachments: [],
     terminalContexts: [],
     elementContexts: [],
+    canvasContexts: [],
     previewAnnotations: [],
     reviewComments: [],
     modelSelectionByProvider: {},
@@ -689,6 +751,7 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     draft.persistedAttachments.length === 0 &&
     draft.terminalContexts.length === 0 &&
     draft.elementContexts.length === 0 &&
+    draft.canvasContexts.length === 0 &&
     draft.previewAnnotations.length === 0 &&
     draft.reviewComments.length === 0 &&
     Object.keys(draft.modelSelectionByProvider).length === 0 &&
@@ -1138,6 +1201,73 @@ function normalizePersistedElementContextDraft(
     componentName: typeof candidate.componentName === "string" ? candidate.componentName : null,
     source,
     styles: typeof candidate.styles === "string" ? candidate.styles : "",
+  };
+}
+
+function readPersistedCanvasScalar(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0;
+}
+
+function readPersistedCanvasIdList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === "string")
+    : [];
+}
+
+/**
+ * `readBinding` in `lib/canvasContext.ts` collapses a fully-unbound connector to
+ * `null`; hold the persisted shape to the same invariant so a reload can't
+ * produce a draft the live pick path would never emit.
+ */
+function readPersistedCanvasBinding(
+  value: unknown,
+): { from: string | null; to: string | null } | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const from = typeof record.from === "string" ? record.from : null;
+  const to = typeof record.to === "string" ? record.to : null;
+  return from === null && to === null ? null : { from, to };
+}
+
+/**
+ * Returns the mutable projection of the persisted shape: `Schema.Array` yields
+ * `ReadonlyArray`, and every consumer here writes into a `DeepMutable` slot.
+ */
+function normalizePersistedCanvasContextDraft(
+  value: unknown,
+): DeepMutable<PersistedCanvasContextDraft> | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Record<string, unknown>;
+  const id = candidate.id;
+  const pickedAt = candidate.pickedAt;
+  const elementId = candidate.elementId;
+  const elementType = candidate.elementType;
+  if (
+    typeof id !== "string" ||
+    id.length === 0 ||
+    typeof pickedAt !== "string" ||
+    pickedAt.length === 0 ||
+    typeof elementId !== "string" ||
+    elementId.length === 0 ||
+    typeof elementType !== "string" ||
+    elementType.length === 0
+  ) {
+    return null;
+  }
+  return {
+    id,
+    pickedAt,
+    elementId,
+    elementType,
+    scenePath: typeof candidate.scenePath === "string" ? candidate.scenePath : "",
+    text: typeof candidate.text === "string" ? candidate.text : null,
+    x: readPersistedCanvasScalar(candidate.x),
+    y: readPersistedCanvasScalar(candidate.y),
+    width: readPersistedCanvasScalar(candidate.width),
+    height: readPersistedCanvasScalar(candidate.height),
+    binding: readPersistedCanvasBinding(candidate.binding),
+    boundElementIds: readPersistedCanvasIdList(candidate.boundElementIds),
+    groupIds: readPersistedCanvasIdList(candidate.groupIds),
   };
 }
 
@@ -1673,6 +1803,12 @@ function normalizePersistedDraftsByThreadId(
           return normalized ? [normalized] : [];
         })
       : [];
+    const canvasContexts = Array.isArray(draftCandidate.canvasContexts)
+      ? draftCandidate.canvasContexts.flatMap((entry) => {
+          const normalized = normalizePersistedCanvasContextDraft(entry);
+          return normalized ? [normalized] : [];
+        })
+      : [];
     const reviewComments = Array.isArray(draftCandidate.reviewComments)
       ? draftCandidate.reviewComments.filter(isReviewCommentContext)
       : [];
@@ -1740,6 +1876,7 @@ function normalizePersistedDraftsByThreadId(
       attachments.length === 0 &&
       terminalContexts.length === 0 &&
       elementContexts.length === 0 &&
+      canvasContexts.length === 0 &&
       reviewComments.length === 0 &&
       !hasModelData &&
       !runtimeMode &&
@@ -1764,6 +1901,7 @@ function normalizePersistedDraftsByThreadId(
       attachments,
       ...(terminalContexts.length > 0 ? { terminalContexts } : {}),
       ...(elementContexts.length > 0 ? { elementContexts } : {}),
+      ...(canvasContexts.length > 0 ? { canvasContexts } : {}),
       ...(reviewComments.length > 0 ? { reviewComments } : {}),
       ...(hasModelData
         ? {
@@ -1848,6 +1986,7 @@ function partializeComposerDraftStoreState(
       draft.persistedAttachments.length === 0 &&
       draft.terminalContexts.length === 0 &&
       draft.elementContexts.length === 0 &&
+      draft.canvasContexts.length === 0 &&
       draft.previewAnnotations.length === 0 &&
       draft.reviewComments.length === 0 &&
       !hasModelData &&
@@ -1886,6 +2025,25 @@ function partializeComposerDraftStoreState(
               componentName: context.componentName,
               source: context.source,
               styles: context.styles,
+            })),
+          }
+        : {}),
+      ...(draft.canvasContexts.length > 0
+        ? {
+            canvasContexts: draft.canvasContexts.map((context) => ({
+              id: context.id,
+              pickedAt: context.pickedAt,
+              elementId: context.elementId,
+              elementType: context.elementType,
+              scenePath: context.scenePath,
+              text: context.text,
+              x: context.x,
+              y: context.y,
+              width: context.width,
+              height: context.height,
+              binding: context.binding ? { ...context.binding } : null,
+              boundElementIds: [...context.boundElementIds],
+              groupIds: [...context.groupIds],
             })),
           }
         : {}),
@@ -2140,6 +2298,13 @@ function toHydratedThreadDraft(
     elementContexts:
       persistedDraft.elementContexts?.map((context) => ({
         ...context,
+      })) ?? [],
+    canvasContexts:
+      persistedDraft.canvasContexts?.map((context) => ({
+        ...context,
+        binding: context.binding ? { ...context.binding } : null,
+        boundElementIds: [...context.boundElementIds],
+        groupIds: [...context.groupIds],
       })) ?? [],
     previewAnnotations:
       persistedDraft.previewAnnotations?.map((annotation) => ({ ...annotation })) ?? [],
@@ -3157,6 +3322,103 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return { draftsByThreadKey: nextDraftsByThreadKey };
           });
         },
+        addCanvasContexts: (threadRef, selections) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef);
+          if (!threadKey || selections.length === 0) return 0;
+          let acceptedCount = 0;
+          set((state) => {
+            const existing = state.draftsByThreadKey[threadKey] ?? createEmptyThreadDraft();
+            // Seeded from what's already attached and grown as the batch is
+            // consumed, so a grab that repeats a shape within itself collapses
+            // the same way a re-grab across calls does.
+            const seenDedupKeys = new Set(existing.canvasContexts.map(canvasContextDedupKey));
+            const pickedAt = new Date().toISOString();
+            const accepted: CanvasContextDraft[] = [];
+            for (const selection of selections) {
+              const dedupKey = canvasContextDedupKey(selection);
+              if (seenDedupKeys.has(dedupKey)) continue;
+              seenDedupKeys.add(dedupKey);
+              accepted.push({
+                ...selection,
+                binding: selection.binding ? { ...selection.binding } : null,
+                boundElementIds: [...selection.boundElementIds],
+                groupIds: [...selection.groupIds],
+                id: newCanvasContextId(),
+                pickedAt,
+              });
+            }
+            if (accepted.length === 0) return state;
+            acceptedCount = accepted.length;
+            return {
+              draftsByThreadKey: {
+                ...state.draftsByThreadKey,
+                [threadKey]: {
+                  ...existing,
+                  canvasContexts: [...existing.canvasContexts, ...accepted],
+                },
+              },
+            };
+          });
+          return acceptedCount;
+        },
+        setCanvasContexts: (threadRef, contexts) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef);
+          if (!threadKey) return;
+          set((state) => {
+            const existing = state.draftsByThreadKey[threadKey] ?? createEmptyThreadDraft();
+            const nextDraft: ComposerThreadDraftState = {
+              ...existing,
+              canvasContexts: [...contexts],
+            };
+            const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(nextDraft)) {
+              delete nextDraftsByThreadKey[threadKey];
+            } else {
+              nextDraftsByThreadKey[threadKey] = nextDraft;
+            }
+            return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        removeCanvasContext: (threadRef, contextId) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          if (threadKey.length === 0 || contextId.length === 0) return;
+          set((state) => {
+            const current = state.draftsByThreadKey[threadKey];
+            if (!current) return state;
+            const filtered = current.canvasContexts.filter((entry) => entry.id !== contextId);
+            if (filtered.length === current.canvasContexts.length) return state;
+            const nextDraft: ComposerThreadDraftState = {
+              ...current,
+              canvasContexts: filtered,
+            };
+            const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(nextDraft)) {
+              delete nextDraftsByThreadKey[threadKey];
+            } else {
+              nextDraftsByThreadKey[threadKey] = nextDraft;
+            }
+            return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        clearCanvasContexts: (threadRef) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          if (threadKey.length === 0) return;
+          set((state) => {
+            const current = state.draftsByThreadKey[threadKey];
+            if (!current || current.canvasContexts.length === 0) return state;
+            const nextDraft: ComposerThreadDraftState = {
+              ...current,
+              canvasContexts: [],
+            };
+            const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(nextDraft)) {
+              delete nextDraftsByThreadKey[threadKey];
+            } else {
+              nextDraftsByThreadKey[threadKey] = nextDraft;
+            }
+            return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
         addPreviewAnnotation: (threadRef, annotation) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef);
           if (!threadKey) return;
@@ -3342,6 +3604,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               persistedAttachments: [],
               terminalContexts: [],
               elementContexts: [],
+              canvasContexts: [],
               previewAnnotations: [],
               reviewComments: [],
             };
